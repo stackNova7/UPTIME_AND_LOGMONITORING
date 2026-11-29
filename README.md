@@ -68,10 +68,10 @@ How it works:
 - **Keys are shown once and stored as SHA-256 hashes.** Keys are 256 random bits, so a fast hash is enough and ingest needs a cheap lookup on every request. A key can only write logs for its organization. Revoking one takes effect on the next request.
 - **Ingest** takes up to 500 entries per request (message up to 8 KB, attrs up to 8 KB of JSON). A request is stored whole or rejected whole. Timestamps more than 5 minutes in the future are clamped, so a wrong clock cannot pin entries to the top of every search.
 - **Rate limit:** each organization may send `LOG_INGEST_LIMIT_PER_MINUTE` entries a minute (default 60,000), counted in Redis so several API instances share one budget. Over the limit, ingest answers `429` with `Retry-After`, and the log client waits that long before retrying. A refused batch does not count against the budget. Without Redis the count is kept per API process; if Redis is unreachable, logs are let through rather than lost.
-- **Search** uses a generated `tsvector` column (`simple` configuration, so identifiers and error codes are not stemmed) with a GIN index. Input goes through `websearch_to_tsquery`, so quotes, `or` and `-exclusions` work and odd input is just text, and every word then matches as a prefix: `card_decl` finds `card_declined`, `time` finds `timeout`.
-- **Paging** uses a `(timestamp, seq)` cursor. `seq` is an ingest sequence number, so entries that share a timestamp (a batch sent without timestamps shares one) are never skipped or shown twice across pages.
+- **Search** uses a generated `tsvector` column (`simple` configuration, so identifiers and error codes are not stemmed) with a GIN index. Input goes through `websearch_to_tsquery`, so quotes, `or` and `-exclusions` work and odd input is just text, and every word then matches as a prefix: `card_decl` finds `card_declined`, `time` finds `timeout`. A search or level filter first tests the newest 20,000 rows, which answers common terms at once. If fewer than a page match, the term is rare, and its matches are collected through the full-text index (or a small index of warning, error and fatal rows) over windows growing back from the newest entry: 1 hour, 6 hours, 1 day, then the whole range. Left to itself, Postgres walks the time index and tests every row when matches are rare, which took 25 s for a search with no match at 5.4 million rows; see the logs load test below.
+- **Paging** uses a `(timestamp, seq)` cursor. `seq` is an ingest sequence number, so entries that share a timestamp (a batch sent without timestamps shares one) are never skipped or shown twice across pages. The timestamp in the cursor keeps Postgres's microseconds, so rows inside one millisecond are not split across a page boundary either.
 - **Live tail:** after each stored batch the API publishes a `logs` event on the organization's live stream (at most one a second). The logs page then asks `/api/logs/tail` for entries stored since the newest one it has, by `seq` rather than by timestamp, so an entry that arrives late with an old timestamp still appears in its place. Polling every 15 seconds is the fallback, and a Pause button stops the list from moving while you read.
-- **The timeline** counts logs and errors per bucket (15 minutes over 24 hours, 2 hours over 7 days) with the same filters as the search, and returns the incidents in the window. Clicking a bucket, or moving to it with the arrow keys and pressing Enter, narrows the list to it.
+- **The timeline** counts logs and errors per bucket (15 minutes over 24 hours, 2 hours over 7 days) with the same filters as the search, and returns the incidents in the window. With TimescaleDB, counts without a text search come from `log_counts_15m`, a continuous aggregate per organization, service and level, refreshed every 5 minutes with real-time aggregation on top, so new entries count at once. An entry that arrives with a timestamp in an already refreshed bucket (sent late after an outage, say) appears in the list at once and in the chart at the next refresh. A text search, or plain Postgres, counts the matching rows in one pass. Clicking a bucket, or moving to it with the arrow keys and pressing Enter, narrows the list to it.
 - **Retention:** every hour a worker job removes entries older than `LOG_RETENTION_DAYS` (default 14). With TimescaleDB the table is a hypertable chunked by day, and whole chunks past the cutoff are dropped with `drop_chunks`, which is a metadata operation; only the chunk straddling the cutoff is deleted row by row, in time slices. On plain Postgres everything goes through the sliced delete.
 
 ## Load test
@@ -93,6 +93,42 @@ What the numbers say:
 - The lag floor is the scheduler tick. A check becomes due at a random moment and is picked up on the next 1 second tick, so about 0.5 s of p50 lag is by design. Lower `SCHEDULER_TICK_MS` to trade database polling for less lag.
 - One scheduler tops out around 200 enqueues per second (a batch of 200 per tick). The 200 checks/s single-worker run sits right on that ceiling, which is why its lag climbed to 1.3 s. Three schedulers brought it back to 0.56 s, so the limit moves with the number of workers or the batch size, not with the database.
 - Not measured: Timescale-specific write behaviour, a remote Postgres, real internet latency, or anything past 6,000 monitors.
+
+### Logs
+
+`pnpm --filter @upm/api log-load-test` (see the header of `apps/api/scripts/log-load-test.ts`) runs the built API as a separate process and measures it over HTTP: concurrent senders posting batches, a burst against a small rate limit, then millions of rows bulk-loaded over 7 days for one organization and every read the logs page makes, timed as the median of 5 warm runs. `--reads-only` times the reads again on data a `--keep` run left behind.
+
+Measured on a Windows laptop with Docker (16 CPUs, 4 GB for Docker) running TimescaleDB 2.32 on Postgres 17, Redis, the API and the load generator together:
+
+| Ingest | Result |
+|---|---|
+| 8 senders x 200 entries per request, 30 s, rate limit on | 14,675 entries/s (73 requests/s), every accepted entry stored |
+| Request latency p50 / p95 / p99 | 92 / 207 / 446 ms |
+| Rate limit of 5,000 per minute, 5 s burst | 5,000 accepted, the rest refused with `429` and `Retry-After` |
+
+Reads at 5.4 million rows, before and after the changes in migration 0009 and the two-step search:
+
+| Read (7 days unless noted) | Before | After |
+|---|---|---|
+| Newest page, 24 h / 7 d | 17 / 17 ms | 20 / 26 ms |
+| Page 21 (cursor) | 18 ms | 24 ms |
+| `service=checkout` | 12 ms | 27 ms |
+| Errors only (2% of rows) | 16 ms | 53 ms |
+| `level=fatal`, no match | not measured | 69 ms |
+| Search `card_declined` (2% of rows) | 248 ms | 53 ms |
+| Search `reconcil` prefix (0.01% of rows) | 1,244 ms | 102 ms |
+| Search with no match | 25,002 ms | 90 ms |
+| Timeline, 24 h / 7 d | 928 / 29,407 ms | 17 / 17 ms |
+| Timeline while searching `card_decl` | 1,204 ms | 246 ms |
+| Live tail, nothing new | 31 ms | 12 ms |
+
+What the numbers say:
+
+- All ingest went through one API process (one Node process parsing, validating and inserting each batch in one statement). 14,700 entries/s is about 1.3 billion a day, against 86 million a day that the default rate limit lets one organization send. Whether the API process or the database sets the ceiling was not measured, nor how it scales with more API instances.
+- The slow reads all had one cause. To return the newest matches, Postgres walks the time index and tests each row, betting on finding a page of matches early. For a rare term, or one with no match, that means testing every row in range. The two-step search and the warning/error index take the indexes that can answer directly, and the timeline reads a few thousand rollup rows instead of millions of log lines.
+- The plain pages got a few milliseconds slower. They now also return each row's timestamp text to the microsecond for the cursor. The figures above were taken on an idle database: right after the migration built its index, every read was 2 to 4 times slower until background work finished.
+- The slowest remaining read is a timeline while searching for a common term, which must count each match (about 110,000 here). Cold, with the matching rows not yet in memory, the same reads took up to 4.6 s.
+- Loading the 5 million rows with SQL took about 15 minutes, almost all of it maintaining the full-text index. Migration 0009 built its new index on the 5.4 million existing rows in 26 s.
 
 ## Run it
 
@@ -191,5 +227,6 @@ Known limits of the logs feature:
 
 - The ingest limit uses fixed one-minute windows, so up to twice the limit can get through around a window boundary. It is there to stop a runaway sender, not to meter usage.
 - Search matches word prefixes, not substrings in the middle of a word or typos (`declined` finds `card_declined`, `clined` does not).
-- Migration 0008 adds the `seq` column with a sequence default, which rewrites `log_entries` once. On a very large existing log table, run it in a quiet moment.
-- Logs were exercised end to end with the demo data and tests, not under load: the load test above covers checks only.
+- Migration 0008 adds the `seq` column with a sequence default, which rewrites `log_entries` once, and migration 0009 builds an index on it (26 s at 5.4 million rows). Both block writes to the table while they run, so on a large existing log table, run them in a quiet moment.
+- A timeline while searching a common term counts every match, so it slows as matches grow (246 ms for 110,000 matches warm, seconds cold).
+- The logs load test ran on one machine with everything on it, not against a separate database server or under ingest and reads at the same time.

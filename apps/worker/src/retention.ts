@@ -34,6 +34,9 @@ export async function purgeOldLogs(db: Db, days: number, sliceSeconds = 3600): P
   if (await isHypertable(db)) {
     const { rows } = await db.execute(sql`SELECT drop_chunks('log_entries', older_than => ${cutoff}::timestamptz)`);
     droppedChunks = rows.length;
+    // The timeline rollup (migration 0009) keeps its own chunks; its counts go with the logs.
+    const rollup = await db.execute<{ ok: boolean }>(sql`SELECT to_regclass('log_counts_15m') IS NOT NULL AS ok`);
+    if (rollup.rows[0]?.ok) await db.execute(sql`SELECT drop_chunks('log_counts_15m', older_than => ${cutoff}::timestamptz)`);
   }
   let deletedRows = 0;
   for (;;) {
