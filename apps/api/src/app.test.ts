@@ -86,6 +86,17 @@ d("API (real Postgres)", () => {
     expect((await bad({ url: "https://a.com" })).statusCode).toBe(400);
   });
 
+  it("accepts tcp monitors and rejects mismatched type and url", async () => {
+    const cookie = await signUp(`tcp-${Date.now()}@example.com`);
+    const post = (payload: object) => app.inject({ method: "POST", url: "/api/monitors", headers: { cookie }, payload });
+    const ok = await post({ name: "db", url: "tcp://db.example.com:5432" });
+    expect(ok.statusCode).toBe(201);
+    expect(ok.json().type).toBe("tcp");
+    expect((await post({ name: "x", type: "http", url: "tcp://a.com:1" })).statusCode).toBe(400);
+    expect((await post({ name: "x", type: "tcp", url: "https://a.com" })).statusCode).toBe(400);
+    expect((await post({ name: "x", url: "tcp://no-port" })).statusCode).toBe(400);
+  });
+
   it("isolates organizations from each other", async () => {
     const a = await signUp(`orga-${Date.now()}@example.com`);
     const b = await signUp(`orgb-${Date.now()}@example.com`);

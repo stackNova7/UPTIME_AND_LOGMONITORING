@@ -23,7 +23,7 @@ d("scheduler and processor (real Postgres)", () => {
   });
 
   const fakeQueue = () => {
-    const jobs: { data: { monitorId: string }; jobId: string }[] = [];
+    const jobs: { data: { monitorId: string; scheduledFor: number }; jobId: string }[] = [];
     const queue: CheckQueue = {
       add: async (_n, data, opts) => void jobs.push({ data, jobId: opts.jobId }),
     };
@@ -39,7 +39,7 @@ d("scheduler and processor (real Postgres)", () => {
     const { jobs, queue } = fakeQueue();
 
     expect(await schedulerTick(db, queue)).toBe(1);
-    expect(jobs).toEqual([{ data: { monitorId: m!.id }, jobId: `${m!.id}_${past.getTime()}` }]);
+    expect(jobs).toEqual([{ data: { monitorId: m!.id, scheduledFor: past.getTime() }, jobId: `${m!.id}_${past.getTime()}` }]);
 
     // Second pass: nothing is due any more.
     expect(await schedulerTick(db, queue)).toBe(0);
@@ -76,7 +76,8 @@ d("scheduler and processor (real Postgres)", () => {
 
   it("processCheck stores a result and ignores deleted or paused monitors", async () => {
     const [m] = await db.insert(monitors).values({ organizationId: orgId, name: "a", url: "http://x" }).returning();
-    const stored = await processCheck(db, m!.id, async () => ({
+    const job = { monitorId: m!.id, scheduledFor: Date.now() };
+    const stored = await processCheck(db, job, async () => ({
       status: "up",
       responseTimeMs: 12,
       statusCode: 200,
@@ -87,8 +88,12 @@ d("scheduler and processor (real Postgres)", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ status: "up", responseTimeMs: 12, statusCode: 200 });
 
+    // Re-running the same slot (retry or crash recovery) must not add a second row.
+    await processCheck(db, job, async () => ({ status: "down", responseTimeMs: 1, statusCode: 500, error: "x" }));
+    expect(await db.select().from(checkResults).where(eq(checkResults.monitorId, m!.id))).toHaveLength(1);
+
     await db.update(monitors).set({ isActive: false }).where(eq(monitors.id, m!.id));
-    expect(await processCheck(db, m!.id)).toBe(false);
-    expect(await processCheck(db, "00000000-0000-0000-0000-000000000000")).toBe(false);
+    expect(await processCheck(db, job)).toBe(false);
+    expect(await processCheck(db, { ...job, monitorId: "00000000-0000-0000-0000-000000000000" })).toBe(false);
   });
 });

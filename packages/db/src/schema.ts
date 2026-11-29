@@ -7,6 +7,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 
@@ -129,5 +130,6 @@ export const checkResults = pgTable(
     statusCode: integer("status_code"),
     error: text("error"),
   },
-  (t) => [index("check_results_monitor_time_idx").on(t.monitorId, t.checkedAt.desc())],
+  // checked_at is the scheduled slot time; the unique index makes inserts idempotent.
+  (t) => [uniqueIndex("check_results_monitor_slot_uq").on(t.monitorId, t.checkedAt.desc())],
 );

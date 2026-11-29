@@ -1,3 +1,5 @@
+import net from "node:net";
+
 export interface CheckTarget {
   url: string;
   timeoutMs: number;
@@ -13,6 +15,8 @@ export interface CheckOutcome {
   error: string | null;
 }
 
+const MAX_REDIRECTS = 5;
+
 /** Walks an error's cause chain looking for a Node/undici error code. */
 function errorCode(err: unknown): string | undefined {
   let cur: unknown = err;
@@ -24,6 +28,7 @@ function errorCode(err: unknown): string | undefined {
   return undefined;
 }
 
+/** Maps a thrown network error to a stable, storable error class. */
 export function classifyError(err: unknown): string {
   const name = (err as { name?: string } | null)?.name;
   if (name === "TimeoutError" || name === "AbortError") return "timeout";
@@ -31,15 +36,16 @@ export function classifyError(err: unknown): string {
   if (code === "ENOTFOUND" || code === "EAI_AGAIN") return "dns";
   if (code === "ECONNREFUSED") return "connection_refused";
   if (code === "ECONNRESET") return "connection_reset";
-  if (code.startsWith("ERR_TLS") || code.includes("CERT") || code === "DEPTH_ZERO_SELF_SIGNED_CERT")
-    return "tls";
-  if (code === "UND_ERR_CONNECT_TIMEOUT") return "timeout";
+  if (code === "UND_ERR_CONNECT_TIMEOUT" || code === "ETIMEDOUT") return "timeout";
+  if (code.startsWith("ERR_TLS") || code.includes("CERT") || code.startsWith("ERR_SSL")) return "tls";
   return "network_error";
 }
 
 /**
- * One HTTP check. The whole request, including reading the body, is bounded by timeoutMs.
- * Phase 2 extends this (redirect policy, slow-but-alive handling, TCP probe).
+ * One HTTP check. A single AbortSignal covers connecting, every redirect hop and reading the
+ * body, so a server that answers instantly but dribbles bytes forever still hits the deadline.
+ * A response that is slow but finishes inside the deadline counts as up; its response time is
+ * recorded so the dashboard can show it.
  */
 export async function performHttpCheck(
   target: CheckTarget,
@@ -47,15 +53,29 @@ export async function performHttpCheck(
 ): Promise<CheckOutcome> {
   const started = performance.now();
   const signal = AbortSignal.timeout(target.timeoutMs);
+  const elapsed = () => Math.round(performance.now() - started);
+  // If a 3xx is the expected answer, don't follow it.
+  const followRedirects = target.expectedStatus < 300 || target.expectedStatus >= 400;
+
   try {
-    const res = await fetchImpl(target.url, {
-      method: "GET",
-      headers: target.headers,
-      redirect: "follow",
-      signal,
-    });
+    let url = target.url;
+    let res: Response | undefined;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      res = await fetchImpl(url, { method: "GET", headers: target.headers, redirect: "manual", signal });
+      const location = res.headers.get("location");
+      const isRedirect = res.status >= 300 && res.status < 400 && location;
+      if (!followRedirects || !isRedirect) break;
+      await res.body?.cancel();
+      if (hop === MAX_REDIRECTS) {
+        return { status: "down", responseTimeMs: elapsed(), statusCode: res.status, error: "redirect_loop" };
+      }
+      url = new URL(location, url).toString();
+    }
+    if (!res) throw new Error("no response");
+
+    // Always drain the body inside the deadline.
     const body = target.keyword ? await res.text() : (await res.arrayBuffer(), "");
-    const responseTimeMs = Math.round(performance.now() - started);
+    const responseTimeMs = elapsed();
 
     if (res.status !== target.expectedStatus) {
       return {
@@ -70,11 +90,43 @@ export async function performHttpCheck(
     }
     return { status: "up", responseTimeMs, statusCode: res.status, error: null };
   } catch (err) {
-    return {
-      status: "down",
-      responseTimeMs: Math.round(performance.now() - started),
-      statusCode: null,
-      error: classifyError(err),
-    };
+    return { status: "down", responseTimeMs: elapsed(), statusCode: null, error: classifyError(err) };
   }
+}
+
+/** TCP check: up if a connection to host:port opens within the timeout. url is tcp://host:port. */
+export function performTcpCheck(target: { url: string; timeoutMs: number }): Promise<CheckOutcome> {
+  const started = performance.now();
+  const elapsed = () => Math.round(performance.now() - started);
+  const down = (error: string): CheckOutcome => ({
+    status: "down",
+    responseTimeMs: elapsed(),
+    statusCode: null,
+    error,
+  });
+
+  let host: string;
+  let port: number;
+  try {
+    const u = new URL(target.url);
+    host = u.hostname.replace(/^\[|\]$/g, "");
+    port = Number(u.port);
+    if (!port) throw new Error("missing port");
+  } catch {
+    return Promise.resolve(down("invalid_target"));
+  }
+
+  return new Promise((resolve) => {
+    const socket = net.connect({ host, port });
+    let settled = false;
+    const finish = (o: CheckOutcome) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(o);
+    };
+    socket.setTimeout(target.timeoutMs, () => finish(down("timeout")));
+    socket.once("connect", () => finish({ status: "up", responseTimeMs: elapsed(), statusCode: null, error: null }));
+    socket.once("error", (err) => finish(down(classifyError(err))));
+  });
 }

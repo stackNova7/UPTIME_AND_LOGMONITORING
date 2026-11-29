@@ -15,7 +15,8 @@ const monitorBody = {
   additionalProperties: false,
   properties: {
     name: { type: "string", minLength: 1, maxLength: 200 },
-    url: { type: "string", format: "uri", pattern: "^https?://" },
+    type: { type: "string", enum: ["http", "tcp"] },
+    url: { type: "string", pattern: "^(https?|tcp)://[^\\s]+$" },
     intervalSeconds: { type: "integer", minimum: 30, maximum: 3600 },
     timeoutMs: { type: "integer", minimum: 1000, maximum: 60000 },
     expectedStatus: { type: "integer", minimum: 100, maximum: 599 },
@@ -83,9 +84,16 @@ export function buildApp(db: Db, auth: Auth): FastifyInstance {
       { schema: { body: { ...monitorBody, required: ["name", "url"] } } },
       async (req, reply) => {
         const body = req.body as Partial<typeof monitors.$inferInsert> & { name: string; url: string };
+        const type = body.type ?? (body.url.startsWith("tcp://") ? "tcp" : "http");
+        if ((type === "tcp") !== body.url.startsWith("tcp://")) {
+          return reply.status(400).send({ error: "tcp monitors need a tcp://host:port url, http monitors an http(s):// url" });
+        }
+        if (type === "tcp" && !/^tcp:\/\/[^/:]+:\d{1,5}$/.test(body.url)) {
+          return reply.status(400).send({ error: "tcp url must look like tcp://host:port" });
+        }
         const [created] = await db
           .insert(monitors)
-          .values({ ...body, organizationId: req.orgId, nextRunAt: new Date() })
+          .values({ ...body, type, organizationId: req.orgId, nextRunAt: new Date() })
           .returning();
         return reply.status(201).send(created);
       },
