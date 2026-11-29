@@ -1,0 +1,53 @@
+# Local and production share this file. Secrets come from .env (see .env.example).
+services:
+  postgres:
+    image: timescale/timescaledb-ha:pg17 # includes the Toolkit extension needed for percentiles in Phase 4
+    environment:
+      POSTGRES_USER: upm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-upm}
+      POSTGRES_DB: upm
+    ports: ["5432:5432"]
+    volumes: ["pgdata:/home/postgres/pgdata/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U upm -d upm"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: ["redisdata:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build: { context: ., args: { APP: api } }
+    environment:
+      DATABASE_URL: postgres://upm:${POSTGRES_PASSWORD:-upm}@postgres:5432/upm
+      REDIS_URL: redis://redis:6379
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET in .env}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:3000}
+      PORT: 3000
+    ports: ["3000:3000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+
+  worker:
+    build: { context: ., args: { APP: worker } }
+    environment:
+      DATABASE_URL: postgres://upm:${POSTGRES_PASSWORD:-upm}@postgres:5432/upm
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
