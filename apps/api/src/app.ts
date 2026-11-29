@@ -14,6 +14,7 @@ import {
   type Db,
 } from "@upm/db";
 import type { Auth } from "./auth.js";
+import { registerPublicRoutes, registerReadRoutes } from "./read.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -35,6 +36,7 @@ const monitorBody = {
     keyword: { type: ["string", "null"], maxLength: 500 },
     headers: { type: "object", additionalProperties: { type: "string" } },
     isActive: { type: "boolean" },
+    isPublic: { type: "boolean" },
     failureThreshold: { type: "integer", minimum: 1, maximum: 20 },
     recoveryThreshold: { type: "integer", minimum: 1, maximum: 20 },
   },
@@ -72,7 +74,9 @@ export function buildApp(db: Db, auth: Auth): FastifyInstance {
     },
   });
 
-  // Everything under /api/monitors requires a session and resolves the caller's organization.
+  registerPublicRoutes(app, db);
+
+  // Everything else under /api requires a session and resolves the caller's organization.
   app.register(async (scope) => {
     scope.addHook("preHandler", async (req: FastifyRequest, reply) => {
       const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) });
@@ -86,6 +90,8 @@ export function buildApp(db: Db, auth: Auth): FastifyInstance {
       req.userId = session.user.id;
       req.orgId = m.organizationId;
     });
+
+    registerReadRoutes(scope, db);
 
     scope.get("/api/monitors", async (req) =>
       db.select().from(monitors).where(eq(monitors.organizationId, req.orgId)).orderBy(desc(monitors.createdAt)),
@@ -228,11 +234,11 @@ export function buildApp(db: Db, auth: Auth): FastifyInstance {
 
     scope.get(
       "/api/incidents",
-      { schema: { querystring: { type: "object", properties: { open: { type: "boolean" }, limit: { type: "integer", minimum: 1, maximum: 500, default: 100 } } } } },
+      { schema: { querystring: { type: "object", properties: { open: { type: "boolean" }, monitorId: { type: "string", format: "uuid" }, limit: { type: "integer", minimum: 1, maximum: 500, default: 100 } } } } },
       async (req) => {
-        const { open, limit } = req.query as { open?: boolean; limit: number };
+        const { open, limit, monitorId } = req.query as { open?: boolean; limit: number; monitorId?: string };
         const mine = await orgMonitorIds().where(eq(monitors.organizationId, req.orgId));
-        const ids = mine.map((m) => m.id);
+        const ids = mine.map((m) => m.id).filter((id) => !monitorId || id === monitorId);
         if (!ids.length) return [];
         return db
           .select()

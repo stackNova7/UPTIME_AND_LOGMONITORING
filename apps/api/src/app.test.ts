@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { checkResults, createDb, incidents, runMigrations } from "@upm/db";
+import { checkResults, createDb, incidents, runMigrations, sql } from "@upm/db";
 import { createAuth } from "./auth.js";
 import { buildApp } from "./app.js";
 
@@ -129,6 +129,51 @@ d("API (real Postgres)", () => {
     const ack = await app.inject({ method: "POST", url: `/api/incidents/${inc!.id}/acknowledge`, headers: { cookie: a } });
     expect(ack.statusCode).toBe(200);
     expect(ack.json().acknowledgedBy).toBeTruthy();
+  });
+
+  it("serves overview, stats, series and the public status page", async () => {
+    const cookie = await signUp(`read-${Date.now()}@example.com`);
+    const m = (
+      await app.inject({ method: "POST", url: "/api/monitors", headers: { cookie }, payload: { name: "Public site", url: "https://example.com", isPublic: true } })
+    ).json();
+    const now = Date.now();
+    // 9 up checks at 100..900ms and 1 down check, over the last 10 minutes.
+    await db.insert(checkResults).values([
+      ...Array.from({ length: 9 }, (_, i) => ({ monitorId: m.id, checkedAt: new Date(now - (i + 2) * 60_000), status: "up" as const, responseTimeMs: (i + 1) * 100, statusCode: 200 })),
+      { monitorId: m.id, checkedAt: new Date(now - 60_000), status: "down" as const, responseTimeMs: 10000, error: "timeout" },
+    ]);
+
+    const ovRes = await app.inject({ method: "GET", url: "/api/overview", headers: { cookie } });
+    if (ovRes.statusCode !== 200) throw new Error(ovRes.body);
+    const overview = ovRes.json();
+    expect(overview.monitors).toHaveLength(1);
+    expect(overview.monitors[0]).toMatchObject({ name: "Public site", uptime24h: 90, lastResponseMs: 10000 });
+    expect(overview.monitors[0].ticks).toHaveLength(10);
+    expect(overview.monitors[0].ticks.at(-1).status).toBe("down");
+
+    const stats = (await app.inject({ method: "GET", url: `/api/monitors/${m.id}/stats?window=24h`, headers: { cookie } })).json();
+    expect(stats).toMatchObject({ checks: 10, up: 9, down: 1, uptime: 90, p50: 500 });
+    expect(stats.p95).toBe(860); // percentiles ignore the failed check's timeout duration
+    expect(stats.p99).toBe(892);
+
+    const series = (await app.inject({ method: "GET", url: `/api/monitors/${m.id}/series?window=24h`, headers: { cookie } })).json();
+    expect(series.bucketSeconds).toBe(900);
+    expect(series.points.reduce((n: number, p: { up: number; down: number }) => n + p.up + p.down, 0)).toBe(10);
+    expect((await app.inject({ method: "GET", url: `/api/monitors/${m.id}/stats?window=nope`, headers: { cookie } })).statusCode).toBe(400);
+
+    const other = await signUp(`read2-${Date.now()}@example.com`);
+    expect((await app.inject({ method: "GET", url: `/api/monitors/${m.id}/stats`, headers: { cookie: other } })).statusCode).toBe(404);
+
+    // Public page: no cookie, no URLs, only monitors marked public.
+    await app.inject({ method: "POST", url: "/api/monitors", headers: { cookie }, payload: { name: "Private", url: "https://secret.example.com" } });
+    const slug = (await db.execute<{ slug: string }>(sql`SELECT o.slug FROM organizations o JOIN monitors m ON m.organization_id = o.id WHERE m.id = ${m.id}`)).rows[0]!.slug;
+    const pub = await app.inject({ method: "GET", url: `/api/public/status/${slug}` });
+    expect(pub.statusCode).toBe(200);
+    const body = pub.json();
+    expect(body.monitors.map((x: { name: string }) => x.name)).toEqual(["Public site"]);
+    expect(JSON.stringify(body)).not.toContain("example.com");
+    expect(body.overall).toBe("operational");
+    expect((await app.inject({ method: "GET", url: "/api/public/status/no-such-org" })).statusCode).toBe(404);
   });
 
   it("isolates organizations from each other", async () => {
