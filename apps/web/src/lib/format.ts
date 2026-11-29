@@ -30,6 +30,9 @@ export function formatDuration(ms: number): string {
 export const formatDateTime = (iso: string) =>
   new Date(iso).toLocaleString("en", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
+export const formatClock = (iso: string) =>
+  new Date(iso).toLocaleTimeString("en", { hour: "2-digit", minute: "2-digit" });
+
 export const formatTime = (iso: string) =>
   new Date(iso).toLocaleTimeString("en", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 

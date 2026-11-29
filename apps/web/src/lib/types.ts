@@ -84,3 +84,51 @@ export function viewState(m: Pick<OverviewMonitor, "isActive" | "state" | "lastC
   if (!m.lastCheckedAt) return "waiting";
   return m.state;
 }
+
+export type LogLevel = "debug" | "info" | "warn" | "error" | "fatal";
+
+export interface LogEntry {
+  ts: string;
+  service: string;
+  level: LogLevel;
+  message: string;
+  attrs: Record<string, unknown>;
+}
+
+export interface LogsPage {
+  entries: LogEntry[];
+  nextBefore: string | null;
+}
+
+export interface TimelineBucket {
+  t: string;
+  total: number;
+  errors: number;
+}
+
+export interface TimelineIncident {
+  id: string;
+  monitorId: string;
+  monitorName: string;
+  startedAt: string;
+  resolvedAt: string | null;
+}
+
+export interface Timeline {
+  window: "24h" | "7d";
+  bucketSeconds: number;
+  buckets: TimelineBucket[];
+  incidents: TimelineIncident[];
+}
+
+export interface ApiKey {
+  id: string;
+  name: string;
+  prefix: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+export interface CreatedApiKey extends ApiKey {
+  key: string;
+}

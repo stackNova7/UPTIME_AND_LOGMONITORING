@@ -45,6 +45,10 @@ jobs:
           psql "$DATABASE_URL" -tAc
           "SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'check_results'"
           | grep -q 1
+      - name: Assert log_entries is a hypertable and full-text search uses the GIN index
+        run: |
+          psql "$DATABASE_URL" -tAc "SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'log_entries'" | grep -q 1
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "SET enable_seqscan = off; EXPLAIN SELECT 1 FROM log_entries WHERE search @@ websearch_to_tsquery('simple', 'timeout')" | grep -q "log_entries_search_idx\|Bitmap"
       - name: Assert the 15-minute rollup exists and matches raw data
         run: |
           psql "$DATABASE_URL" -tAc "SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_name = 'check_stats_15m'" | grep -q 1

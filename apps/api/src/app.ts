@@ -17,6 +17,7 @@ import {
 import type { Auth } from "./auth.js";
 import { registerPublicRoutes, registerReadRoutes } from "./read.js";
 import { registerLiveRoutes } from "./live.js";
+import { registerLogIngestRoutes, registerLogReadRoutes } from "./logs.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -86,6 +87,7 @@ export function buildApp(db: Db, auth: Auth, opts: { redisUrl?: string } = {}): 
   });
 
   registerPublicRoutes(app, db);
+  registerLogIngestRoutes(app, db);
 
   // Everything else under /api requires a session and resolves the caller's organization.
   app.register(async (scope) => {
@@ -113,6 +115,7 @@ export function buildApp(db: Db, auth: Auth, opts: { redisUrl?: string } = {}): 
 
     registerReadRoutes(scope, db);
     registerLiveRoutes(scope, opts.redisUrl);
+    registerLogReadRoutes(scope, db);
 
     scope.get("/api/monitors", async (req) =>
       db.select().from(monitors).where(eq(monitors.organizationId, req.orgId)).orderBy(desc(monitors.createdAt)),

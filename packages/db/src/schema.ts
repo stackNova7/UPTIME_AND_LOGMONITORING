@@ -198,3 +198,34 @@ export const notificationOutbox = pgTable("notification_outbox", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   sentAt: timestamp("sent_at", { withTimezone: true }),
 });
+
+// ---- Logs ----
+
+export const apiKeys = pgTable(
+  "api_keys",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    prefix: text("prefix").notNull(),
+    keyHash: text("key_hash").notNull().unique(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (t) => [index("api_keys_org_idx").on(t.organizationId)],
+);
+
+// The generated `search` tsvector column is queried with raw SQL and never written, so it is not declared here.
+export const logEntries = pgTable("log_entries", {
+  organizationId: uuid("organization_id")
+    .notNull()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  ts: timestamp("ts", { withTimezone: true }).notNull(),
+  service: text("service").notNull(),
+  level: text("level").$type<"debug" | "info" | "warn" | "error" | "fatal">().notNull(),
+  message: text("message").notNull(),
+  attrs: jsonb("attrs").$type<Record<string, unknown>>().notNull().default({}),
+});
