@@ -1,0 +1,20 @@
+{
+  "name": "@upm/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/server.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "tsx watch src/server.ts",
+    "start": "node dist/server.js"
+  },
+  "dependencies": {
+    "@upm/db": "workspace:*",
+    "better-auth": "^1.7.29",
+    "bullmq": "^6.7.10",
+    "fastify": "^5.12.8",
+    "ioredis": "^6.1.0"
+  }
+}

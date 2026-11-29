@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: timescale/timescaledb-ha:pg17
+        env:
+          POSTGRES_USER: upm
+          POSTGRES_PASSWORD: upm
+          POSTGRES_DB: upm
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U upm -d upm"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      DATABASE_URL: postgres://upm:upm@localhost:5432/upm
+      REDIS_URL: redis://localhost:6379
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm build
+      - run: pnpm typecheck
+      - run: pnpm test
+      - name: Assert check_results is a hypertable
+        run: >
+          psql "$DATABASE_URL" -tAc
+          "SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'check_results'"
+          | grep -q 1
+      - name: Assert log_entries is a hypertable and full-text search uses the GIN index
+        run: |
+          psql "$DATABASE_URL" -tAc "SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'log_entries'" | grep -q 1
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "SET enable_seqscan = off; EXPLAIN SELECT 1 FROM log_entries WHERE search @@ websearch_to_tsquery('simple', 'timeout')" | grep -q "log_entries_search_idx\|Bitmap"
+      - name: Assert the 15-minute rollup exists and matches raw data
+        run: |
+          psql "$DATABASE_URL" -tAc "SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_name = 'check_stats_15m'" | grep -q 1
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CALL refresh_continuous_aggregate('check_stats_15m', NULL, NULL)"
+          psql "$DATABASE_URL" -tAc "SELECT (SELECT coalesce(sum(up+down),0) FROM check_stats_15m) = (SELECT count(*) FROM check_results)" | grep -q t
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        app: [api, worker, web]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: github.ref == 'refs/heads/main'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Lowercase image owner
+        run: echo "OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.app == 'web' && 'Dockerfile.web' || 'Dockerfile' }}
+          build-args: ${{ matrix.app != 'web' && format('APP={0}', matrix.app) || '' }}
+          push: ${{ github.ref == 'refs/heads/main' }}
+          tags: ghcr.io/${{ env.OWNER }}/uptime-${{ matrix.app }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

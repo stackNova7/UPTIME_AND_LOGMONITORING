@@ -1,0 +1,17 @@
+{
+  "/(app)/api-keys/page": "/api-keys",
+  "/(app)/channels/page": "/channels",
+  "/(app)/incidents/page": "/incidents",
+  "/(app)/logs/page": "/logs",
+  "/(app)/monitors/[id]/edit/page": "/monitors/[id]/edit",
+  "/(app)/monitors/[id]/page": "/monitors/[id]",
+  "/(app)/monitors/new/page": "/monitors/new",
+  "/(app)/monitors/page": "/monitors",
+  "/(auth)/login/page": "/login",
+  "/(auth)/signup/page": "/signup",
+  "/_global-error/page": "/_global-error",
+  "/_not-found/page": "/_not-found",
+  "/icon.svg/route": "/icon.svg",
+  "/page": "/",
+  "/status/[slug]/page": "/status/[slug]"
+}
