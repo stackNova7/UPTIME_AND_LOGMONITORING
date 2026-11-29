@@ -46,15 +46,29 @@ d("live stream (real Postgres + Redis)", () => {
     const reader = res.body!.getReader();
     const dec = new TextDecoder();
     let buf = "";
+    // One read stays pending across polls; starting a new read each time would drop whatever the
+    // abandoned one receives.
+    let pending: Promise<ReadableStreamReadResult<Uint8Array>> | undefined;
+    const poll = async () => {
+      pending ??= reader.read();
+      const r = await Promise.race([pending, new Promise<null>((r) => setTimeout(() => r(null), 100))]);
+      if (r) {
+        pending = undefined;
+        if (!r.done) buf += dec.decode(r.value);
+      }
+    };
     const read = async (ms: number) => {
       const deadline = Date.now() + ms;
-      while (Date.now() < deadline && !buf.includes("data:")) {
-        const r = await Promise.race([reader.read(), new Promise<null>((r) => setTimeout(() => r(null), 100))]);
-        if (r && !r.done) buf += dec.decode(r.value);
-      }
+      while (Date.now() < deadline && !buf.includes("data:")) await poll();
       return buf;
     };
-    return { res, read, close: () => ctl.abort() };
+    /** Reads everything that arrives within `ms`, whatever is already buffered. */
+    const drain = async (ms: number) => {
+      const deadline = Date.now() + ms;
+      while (Date.now() < deadline) await poll();
+      return buf;
+    };
+    return { res, read, drain, close: () => ctl.abort() };
   }
 
   it("requires a session", async () => {
@@ -76,5 +90,27 @@ d("live stream (real Postgres + Redis)", () => {
     expect(await sb.read(500)).not.toContain("data:");
     sa.close();
     sb.close();
+  });
+
+  it("announces stored logs on the stream, coalesced into one event per burst", async () => {
+    const a = await signUp(`live-logs-${Date.now()}@example.com`);
+    const key = (await app.inject({ method: "POST", url: "/api/api-keys", headers: { cookie: a.cookie }, payload: { name: "live" } })).json().key as string;
+    const s = await open(a.cookie);
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      for (let i = 0; i < 5; i++) {
+        const res = await app.inject({ method: "POST", url: "/api/logs", headers: { authorization: `Bearer ${key}` }, payload: { service: "s", logs: [{ message: `m${i}` }] } });
+        expect(res.statusCode).toBe(202);
+      }
+      const first = await s.read(2000);
+      expect(first).toContain('"type":"logs"');
+      // Five quick batches make one event now and one trailing event a second later, not five.
+      const all = await s.drain(1800);
+      const events = all.split('"type":"logs"').length - 1;
+      expect(events).toBeGreaterThanOrEqual(2);
+      expect(events).toBeLessThanOrEqual(3); // a third only if the five requests took over a second
+    } finally {
+      s.close();
+    }
   });
 });

@@ -18,7 +18,8 @@ function niceMax(v: number): { max: number; step: number } {
  * Log volume per time bucket with incidents shaded behind it, so a spike can be read against an
  * outage. Errors sit on the baseline in the status colour and everything else stacks above in the
  * first series colour; incidents carry an icon and the monitor's name, never colour alone.
- * Clicking a bucket narrows the log list to it. The table view carries the same numbers.
+ * Clicking a bucket, or moving to it with the arrow keys and pressing Enter, narrows the log list
+ * to it. The table view carries the same numbers.
  */
 export function LogTimeline({
   timeline,
@@ -91,6 +92,28 @@ export function LogTimeline({
 
   const hovered = hover !== null ? buckets[hover] : undefined;
 
+  function toggle(i: number) {
+    const b = buckets[i];
+    if (!b?.total) return;
+    const to = new Date(new Date(b.t).getTime() + bucketMs).toISOString();
+    onSelect(selected && selected.from === b.t ? null : { from: b.t, to });
+  }
+
+  // Keyboard: the chart is one tab stop that works like a slider over the time slots.
+  function onKey(e: React.KeyboardEvent) {
+    if (!buckets.length) return;
+    const cur = hover ?? buckets.length - 1;
+    const move: Record<string, number> = { ArrowLeft: cur - 1, ArrowRight: cur + 1, Home: 0, End: buckets.length - 1, PageUp: cur - 4, PageDown: cur + 4 };
+    if (e.key in move) setHover(Math.min(buckets.length - 1, Math.max(0, move[e.key]!)));
+    else if (e.key === "Enter" || e.key === " ") toggle(cur);
+    else if (e.key === "Escape" && selected) onSelect(null);
+    else return;
+    e.preventDefault();
+  }
+
+  const describe = (b: (typeof buckets)[number]) =>
+    `${formatDateTime(b.t)}: ${b.total.toLocaleString("en")} logs, ${b.errors.toLocaleString("en")} errors`;
+
   return (
     <div>
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -125,7 +148,22 @@ export function LogTimeline({
         </div>
       ) : (
         <div ref={wrap} className="relative mt-2">
-          <svg width={width} height={H} role="img" aria-label={`Log volume: ${total.toLocaleString("en")} logs, ${errors.toLocaleString("en")} errors, ${incidents.length} incidents in this window. A table view is available.`} onMouseLeave={() => setHover(null)}>
+          <svg
+            width={width}
+            height={H}
+            role="slider"
+            tabIndex={0}
+            aria-label={`Log volume: ${total.toLocaleString("en")} logs, ${errors.toLocaleString("en")} errors, ${incidents.length} incidents in this window. Arrow keys move between time slots, Enter shows that slot's logs, Escape shows the whole window.`}
+            aria-valuemin={0}
+            aria-valuemax={Math.max(0, buckets.length - 1)}
+            aria-valuenow={hover ?? Math.max(0, buckets.length - 1)}
+            aria-valuetext={hovered ? describe(hovered) : buckets.length ? describe(buckets[buckets.length - 1]!) : "No data"}
+            className="rounded-[var(--radius-control)] outline-offset-2 focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+            onKeyDown={onKey}
+            onFocus={() => setHover((h) => h ?? (buckets.length ? buckets.length - 1 : null))}
+            onBlur={() => setHover(null)}
+            onMouseLeave={() => setHover(null)}
+          >
             {geo.ticks.map((t) => (
               <g key={t}>
                 <line x1={M.left} x2={width - M.right} y1={geo.y(t)} y2={geo.y(t)} stroke="var(--grid)" />
@@ -180,14 +218,23 @@ export function LogTimeline({
                 fill="transparent"
                 style={{ cursor: b.total ? "pointer" : "default" }}
                 onMouseEnter={() => setHover(i)}
-                onClick={() => {
-                  if (!b.total) return;
-                  const from = b.t;
-                  const to = new Date(new Date(b.t).getTime() + bucketMs).toISOString();
-                  onSelect(selected && selected.from === from ? null : { from, to });
-                }}
+                onClick={() => toggle(i)}
               />
             ))}
+
+            {/* Marks the slot under the pointer or keyboard focus. */}
+            {hovered && (
+              <rect
+                x={geo.x(new Date(hovered.t).getTime())}
+                y={M.top}
+                width={Math.max(2, plotW / buckets.length)}
+                height={plotH}
+                fill="none"
+                stroke="var(--ink-2)"
+                strokeWidth={1}
+                pointerEvents="none"
+              />
+            )}
 
             {geo.xTicks.map((t, i) => (
               <text key={i} x={geo.x(t)} y={H - 8} textAnchor={geo.x(t) > width - 36 ? "end" : geo.x(t) < M.left + 24 ? "start" : "middle"} fontSize={12} fill="var(--ink-3)" className="num">{fmtTick(t)}</text>
@@ -196,13 +243,13 @@ export function LogTimeline({
 
           {hovered && hover !== null && (
             <div
-              role="status"
+              aria-hidden
               className="pointer-events-none absolute z-10 rounded-[var(--radius-control)] border border-[var(--line-strong)] bg-[var(--overlay)] px-3 py-2 text-sm shadow-[var(--shadow-overlay)]"
               style={{ left: Math.min(Math.max(8, geo.x(new Date(hovered.t).getTime()) - 70), width - 160), top: 4 }}
             >
               <div className="num font-medium">{formatDateTime(hovered.t)}</div>
               <div className="num text-[var(--ink-2)]">{hovered.total.toLocaleString("en")} logs, {hovered.errors.toLocaleString("en")} errors</div>
-              {hovered.total > 0 && <div className="text-[var(--ink-2)]">Click to show these</div>}
+              {hovered.total > 0 && <div className="text-[var(--ink-2)]">Click or press Enter to show these</div>}
             </div>
           )}
         </div>

@@ -1,6 +1,6 @@
 import { Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
-import { createDb, runMigrations } from "@upm/db";
+import { createDb, intFromEnv, runMigrations } from "@upm/db";
 import { createSender, dispatchPending } from "./notify.js";
 import { processCheck } from "./processor.js";
 import { purgeOldLogs } from "./retention.js";
@@ -12,13 +12,15 @@ if (!databaseUrl || !redisUrl) throw new Error("DATABASE_URL and REDIS_URL are r
 
 // WORKER_ROLE: "all" (default) | "scheduler" | "worker". Same image, different entrypoint role.
 const role = process.env.WORKER_ROLE ?? "all";
-const concurrency = Number(process.env.WORKER_CONCURRENCY ?? 20);
-const tickMs = Number(process.env.SCHEDULER_TICK_MS ?? 1000);
+if (!["all", "scheduler", "worker"].includes(role)) throw new Error(`WORKER_ROLE must be all, scheduler or worker, got "${role}"`);
+const concurrency = intFromEnv("WORKER_CONCURRENCY", 20, 1, 1000);
+const tickMs = intFromEnv("SCHEDULER_TICK_MS", 1000, 100, 60_000);
 const QUEUE = process.env.QUEUE_NAME ?? "checks";
 const DEAD_QUEUE = `${QUEUE}-dead`;
 const ATTEMPTS = 3;
-const lockDuration = Number(process.env.LOCK_DURATION_MS ?? 30_000);
-const stalledInterval = Number(process.env.STALLED_INTERVAL_MS ?? 30_000);
+const lockDuration = intFromEnv("LOCK_DURATION_MS", 30_000, 100, 600_000);
+const stalledInterval = intFromEnv("STALLED_INTERVAL_MS", 30_000, 100, 600_000);
+const logDays = intFromEnv("LOG_RETENTION_DAYS", 14, 1, 3650);
 
 const { db, pool } = createDb(databaseUrl);
 await runMigrations(pool);
@@ -44,11 +46,12 @@ let worker: Worker | undefined;
 
 if (role === "all" || role === "scheduler") {
   // Log retention rides along with the scheduler role; running it twice is harmless.
-  const logDays = Number(process.env.LOG_RETENTION_DAYS ?? 14);
   const purge = async () => {
     try {
-      const n = await purgeOldLogs(db, logDays);
-      if (n > 0) console.log(`retention: deleted ${n} log entries older than ${logDays} days`);
+      const { droppedChunks, deletedRows } = await purgeOldLogs(db, logDays);
+      if (droppedChunks || deletedRows) {
+        console.log(`retention: dropped ${droppedChunks} chunks and deleted ${deletedRows} log entries older than ${logDays} days`);
+      }
     } catch (err) {
       console.error("log retention failed", err);
     }

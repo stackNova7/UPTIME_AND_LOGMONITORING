@@ -2,8 +2,8 @@ import type { FastifyInstance } from "fastify";
 import { and, desc, eq, incidents, inArray, monitors, organizations, sql, type Db } from "@upm/db";
 
 /**
- * Read-side queries for the dashboard and status page. These run straight over check_results.
- * Phase 4 swaps the heavy ones for TimescaleDB continuous aggregates; the response shapes stay.
+ * Read-side queries for the dashboard and status page. Most run over check_results; 7 and 30 day
+ * series read the TimescaleDB continuous aggregate when it exists (see hasRollup).
  */
 
 export const WINDOWS = {
@@ -26,6 +26,7 @@ export interface Tick {
 
 const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
 const pct = (up: number, down: number): number | null => (up + down === 0 ? null : Math.round((up / (up + down)) * 10000) / 100);
+const round = (v: unknown): number | null => (num(v) === null ? null : Math.round(Number(v)));
 
 /** Uptime over [since, now] for many monitors. Down checks count against uptime. */
 async function uptimeByMonitor(db: Db, ids: string[], since: Date): Promise<Map<string, number | null>> {
@@ -134,7 +135,6 @@ export function registerReadRoutes(scope: FastifyInstance, db: Db): void {
     const r = rows[0] ?? {};
     const up = Number(r.up ?? 0);
     const down = Number(r.down ?? 0);
-    const round = (v: unknown) => (num(v) === null ? null : Math.round(Number(v)));
     return { window, checks: up + down, up, down, uptime: pct(up, down), p50: round(r.p50), p95: round(r.p95), p99: round(r.p99) };
   });
 
@@ -170,7 +170,6 @@ export function registerReadRoutes(scope: FastifyInstance, db: Db): void {
       GROUP BY 1 ORDER BY 1`);
     const useRollup = window !== "24h" && (await hasRollup(db));
     const { rows } = await (useRollup ? fromRollup().catch(() => fromRaw()) : fromRaw());
-    const round = (v: unknown) => (num(v) === null ? null : Math.round(Number(v)));
     return {
       window,
       bucketSeconds,
