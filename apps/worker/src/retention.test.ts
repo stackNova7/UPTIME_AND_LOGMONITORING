@@ -12,7 +12,7 @@ d("log retention (real Postgres)", () => {
   });
   afterAll(() => pool.end());
 
-  it("deletes only entries past the cutoff, across several batches", async () => {
+  it("deletes only entries past the cutoff, across several slices", async () => {
     const slug = `retention-${Date.now()}`;
     const [org] = await db.insert(organizations).values({ name: slug, slug }).returning();
     const day = 24 * 3600_000;
@@ -29,10 +29,12 @@ d("log retention (real Postgres)", () => {
       ...Array.from({ length: 5 }, (_, i) => row(0, i)),
     ]);
 
-    const removed = await purgeOldLogs(db, 14, 10); // 25 old rows need three batches of 10
-    expect(removed).toBeGreaterThanOrEqual(25);
+    const removed = await purgeOldLogs(db, 14, 10); // 25 old rows span 25 s, so 10 s slices need three passes
+    expect(removed).toBe(25);
     const left = await db.execute<{ n: string }>(sql`SELECT count(*) AS n FROM log_entries WHERE organization_id = ${org!.id}`);
     expect(Number(left.rows[0]!.n)).toBe(10);
     expect(await purgeOldLogs(db, 14, 10)).toBe(0);
+    // Regression: rows in other chunks must survive even when they share a ctid with a deleted row.
+    expect(Number(left.rows[0]!.n)).toBe(10);
   });
 });
