@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { checkResults, createDb, incidents, runMigrations, sql } from "@upm/db";
-import { createAuth } from "./auth.js";
+import { createAuth, SIGNUPS_CLOSED } from "./auth.js";
 import { buildApp } from "./app.js";
 
 const url = process.env.DATABASE_URL;
@@ -228,5 +228,40 @@ d("API (real Postgres)", () => {
     expect((await app.inject({ method: "GET", url: `/api/monitors/${id}/results`, headers: { cookie: b } })).statusCode).toBe(404);
     expect((await app.inject({ method: "DELETE", url: `/api/monitors/${id}`, headers: { cookie: b } })).statusCode).toBe(404);
     expect((await app.inject({ method: "GET", url: "/api/monitors", headers: { cookie: b } })).json()).toEqual([]);
+  });
+  it("checks a monitor right away after its target, interval or pause changes, and not after a rename", async () => {
+    const cookie = await signUp(`resched-${Date.now()}@example.com`);
+    const m = (await app.inject({ method: "POST", url: "/api/monitors", headers: { cookie }, payload: { name: "slow", url: "https://example.com", intervalSeconds: 3600 } })).json();
+    const later = new Date(Date.now() + 3600_000);
+    const nextRun = async () => (await db.execute<{ t: Date }>(sql`SELECT next_run_at AS t FROM monitors WHERE id = ${m.id}`)).rows[0]!.t;
+    const push = () => db.execute(sql`UPDATE monitors SET next_run_at = ${later} WHERE id = ${m.id}`);
+    const patch = (payload: object) => app.inject({ method: "PATCH", url: `/api/monitors/${m.id}`, headers: { cookie }, payload });
+
+    for (const change of [{ intervalSeconds: 30 }, { url: "https://example.org" }, { isActive: true }]) {
+      await push();
+      expect((await patch(change)).statusCode).toBe(200);
+      expect(new Date(await nextRun()).getTime()).toBeLessThanOrEqual(Date.now());
+    }
+    await push();
+    await patch({ name: "renamed" });
+    expect(new Date(await nextRun()).getTime()).toBe(later.getTime());
+  });
+
+  it("closes sign-ups to everyone but the first account when asked to", async () => {
+    const closed = buildApp(db, createAuth(db, { secret: "test-secret-test-secret-test-secret-1234", baseURL: "http://localhost:3000", allowSignUp: false }));
+    await closed.ready();
+    try {
+      // The test database already has accounts, so this one is not the first.
+      const res = await closed.inject({
+        method: "POST",
+        url: "/api/auth/sign-up/email",
+        headers: { origin: "http://localhost:3000" },
+        payload: { email: `closed-${Date.now()}@example.com`, password: "correct-horse-battery", name: "Stranger" },
+      });
+      expect(res.statusCode).toBe(403);
+      expect(res.json().message).toBe(SIGNUPS_CLOSED);
+    } finally {
+      await closed.close();
+    }
   });
 });

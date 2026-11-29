@@ -2,15 +2,15 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { AlertCircle, Info, OctagonAlert, Search, TriangleAlert, X } from "lucide-react";
+import { AlertCircle, Info, OctagonAlert, Play, Search, TriangleAlert, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { LogTimeline } from "@/components/log-timeline";
 import { EmptyState, ErrorPanel, RowSkeleton } from "@/components/states";
-import { api, describeError } from "@/lib/api";
 import { formatClock, formatDateTime, formatTime } from "@/lib/format";
 import { useApi } from "@/lib/use-api";
-import type { LogEntry, LogLevel, LogsPage, Timeline } from "@/lib/types";
+import { useLogFeed } from "@/lib/use-log-feed";
+import type { LogLevel, Timeline } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const selectClass =
@@ -55,10 +55,7 @@ export default function LogsPage() {
   const [level, setLevel] = useState("");
   const [win, setWin] = useState<"24h" | "7d">("24h");
   const [range, setRange] = useState<{ from: string; to: string } | null>(null);
-  const [older, setOlder] = useState<LogEntry[]>([]);
-  const [cursor, setCursor] = useState<string | null | undefined>(undefined);
-  const [moreBusy, setMoreBusy] = useState(false);
-  const [moreError, setMoreError] = useState<string>();
+  const [paused, setPaused] = useState(false);
 
   const filterQs = useMemo(() => {
     const p = new URLSearchParams();
@@ -68,15 +65,21 @@ export default function LogsPage() {
     return p;
   }, [q, service, level]);
 
-  const listQs = useMemo(() => {
+  // The window start is fixed when the filters change, rounded to the minute, so the query string
+  // only changes when it should.
+  const windowQs = useMemo(() => {
     const p = new URLSearchParams(filterQs);
-    p.set("limit", "100");
     const from = range?.from ?? new Date(Date.now() - (win === "24h" ? 24 : 168) * 3600_000).toISOString();
-    // Keep the window stable between polls: round to the minute so the query string only changes when it should.
     p.set("from", range ? from : from.slice(0, 16) + ":00.000Z");
     if (range) p.set("to", range.to);
-    return p.toString();
+    return p;
   }, [filterQs, win, range]);
+  const listQs = useMemo(() => {
+    const p = new URLSearchParams(windowQs);
+    p.set("limit", "100");
+    return p.toString();
+  }, [windowQs]);
+  const tailQs = useMemo(() => windowQs.toString(), [windowQs]);
 
   const timelineQs = useMemo(() => {
     const p = new URLSearchParams(filterQs);
@@ -85,36 +88,12 @@ export default function LogsPage() {
   }, [filterQs, win]);
 
   const services = useApi<string[]>("/api/logs/services");
-  const page = useApi<LogsPage>(`/api/logs?${listQs}`, { interval: 15_000 });
   const timeline = useApi<Timeline>(`/api/logs/timeline?${timelineQs}`, { interval: 30_000 });
-
-  // Any change of filters starts the list over.
-  useEffect(() => {
-    setOlder([]);
-    setCursor(undefined);
-    setMoreError(undefined);
-  }, [listQs]);
-
-  const entries = [...(page.data?.entries ?? []), ...older];
-  const nextBefore = cursor === undefined ? page.data?.nextBefore ?? null : cursor;
+  // A picked bucket is a fixed stretch of the past, so there is nothing to tail.
+  const live = !range && !paused;
+  const feed = useLogFeed({ listQs, tailQs, live });
+  const { entries } = feed;
   const filtered = !!(q || service || level || range);
-
-  async function loadOlder() {
-    if (!nextBefore) return;
-    setMoreBusy(true);
-    setMoreError(undefined);
-    try {
-      const p = new URLSearchParams(listQs);
-      p.set("before", nextBefore);
-      const more = await api<LogsPage>(`/api/logs?${p}`);
-      setOlder((o) => [...o, ...more.entries]);
-      setCursor(more.nextBefore);
-    } catch (err) {
-      setMoreError(describeError(err, "load older logs"));
-    } finally {
-      setMoreBusy(false);
-    }
-  }
 
   function clearFilters() {
     setText("");
@@ -132,32 +111,35 @@ export default function LogsPage() {
         Search what your services reported, next to the incidents they were part of.
       </p>
 
-      <div className="mt-6 grid gap-3 md:grid-cols-[minmax(0,1fr)_180px_200px_auto]">
-        <div className="relative">
-          <Search aria-hidden className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-[var(--ink-3)]" />
-          <label htmlFor="f-q" className="sr-only">Search logs</label>
-          <Input id="f-q" type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder="Search messages, like card_declined" className="pl-9" autoComplete="off" spellCheck={false} />
-        </div>
-        <div>
-          <label htmlFor="f-service" className="sr-only">Service</label>
-          <select id="f-service" value={service} onChange={(e) => setService(e.target.value)} className={selectClass}>
-            <option value="">All services</option>
-            {(services.data ?? []).map((s) => <option key={s} value={s}>{s}</option>)}
-          </select>
-        </div>
-        <div>
-          <label htmlFor="f-level" className="sr-only">Level</label>
-          <select id="f-level" value={level} onChange={(e) => setLevel(e.target.value)} className={selectClass}>
-            {LEVEL_FILTERS.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
-          </select>
-        </div>
-        <div role="group" aria-label="Time window" className="inline-flex rounded-[var(--radius-control)] border border-[var(--line-strong)] p-0.5">
-          {(["24h", "7d"] as const).map((w) => (
-            <button key={w} type="button" aria-pressed={win === w} onClick={() => { setWin(w); setRange(null); }}
-              className={cn("min-h-11 flex-1 rounded-[4px] px-3 text-sm font-medium whitespace-nowrap md:min-h-8", win === w ? "bg-[var(--ink)] text-[var(--canvas)]" : "text-[var(--ink-2)] hover:bg-[var(--wash)]")}>
-              {w === "24h" ? "24 hours" : "7 days"}
-            </button>
-          ))}
+      {/* One row only when the content area is wide enough to leave the search box room to type. */}
+      <div className="@container mt-6">
+        <div className="grid gap-3 @lg:grid-cols-3 @4xl:grid-cols-[minmax(0,1fr)_180px_200px_auto]">
+          <div className="relative @lg:col-span-full @4xl:col-span-1">
+            <Search aria-hidden className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-[var(--ink-3)]" />
+            <label htmlFor="f-q" className="sr-only">Search logs</label>
+            <Input id="f-q" type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder="Search messages, like card_declined" className="pl-9" autoComplete="off" spellCheck={false} />
+          </div>
+          <div>
+            <label htmlFor="f-service" className="sr-only">Service</label>
+            <select id="f-service" value={service} onChange={(e) => setService(e.target.value)} className={selectClass}>
+              <option value="">All services</option>
+              {(services.data ?? []).map((s) => <option key={s} value={s}>{s}</option>)}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="f-level" className="sr-only">Level</label>
+            <select id="f-level" value={level} onChange={(e) => setLevel(e.target.value)} className={selectClass}>
+              {LEVEL_FILTERS.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
+            </select>
+          </div>
+          <div role="group" aria-label="Time window" className="inline-flex rounded-[var(--radius-control)] border border-[var(--line-strong)] p-0.5">
+            {(["24h", "7d"] as const).map((w) => (
+              <button key={w} type="button" aria-pressed={win === w} onClick={() => { setWin(w); setRange(null); }}
+                className={cn("min-h-11 flex-1 rounded-[4px] px-3 text-sm font-medium whitespace-nowrap md:min-h-8", win === w ? "bg-[var(--ink)] text-[var(--canvas)]" : "text-[var(--ink-2)] hover:bg-[var(--wash)]")}>
+                {w === "24h" ? "24 hours" : "7 days"}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -178,10 +160,22 @@ export default function LogsPage() {
         </p>
       )}
 
-      <div className="panel mt-4 overflow-hidden" aria-busy={page.loading}>
-        {page.error && !page.data ? (
-          <div className="p-4"><ErrorPanel error={page.error} doing="load logs" onRetry={page.refresh} /></div>
-        ) : !page.data ? (
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-base">Entries</h2>
+        {range ? (
+          <span className="text-sm text-[var(--ink-2)]">Live updates are off while a time range is picked</span>
+        ) : (
+          <Button variant="outline" size="sm" aria-pressed={!paused} onClick={() => setPaused((p) => !p)}>
+            {paused ? <Play aria-hidden /> : <span aria-hidden className="live-dot" />}
+            {paused ? "Paused, resume live" : "Live"}
+          </Button>
+        )}
+      </div>
+
+      <div className="panel mt-2 overflow-hidden" aria-busy={feed.loading}>
+        {feed.error && feed.loading ? (
+          <div className="p-4"><ErrorPanel error={feed.error} doing="load logs" onRetry={feed.retry} /></div>
+        ) : feed.loading ? (
           <RowSkeleton rows={5} />
         ) : entries.length === 0 ? (
           filtered ? (
@@ -197,13 +191,13 @@ export default function LogsPage() {
           )
         ) : (
           <>
-            <ul>
-              {entries.map((e, i) => (
-                <li key={`${e.ts}-${i}`} className="grid items-start gap-x-4 gap-y-1 border-t border-[var(--line)] px-4 py-3 first:border-t-0 md:grid-cols-[96px_104px_140px_minmax(0,1fr)]">
+            <ul aria-label="Log entries, newest first">
+              {entries.map((e) => (
+                <li key={e.id} className="grid grid-cols-[auto_auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1 border-t border-[var(--line)] px-4 py-3 first:border-t-0 md:grid-cols-[96px_104px_140px_minmax(0,1fr)] md:items-start md:gap-x-4">
                   <time dateTime={e.ts} className="num text-sm text-[var(--ink-2)]" title={formatDateTime(e.ts)}>{formatTime(e.ts)}</time>
                   <LevelLabel level={e.level} />
                   <span className="truncate text-sm text-[var(--ink-2)]">{e.service}</span>
-                  <div className="min-w-0">
+                  <div className="col-span-full min-w-0 md:col-span-1">
                     <p className="text-sm break-words whitespace-pre-wrap">{e.message}</p>
                     {Object.keys(e.attrs).length > 0 && (
                       <details className="mt-1">
@@ -217,10 +211,10 @@ export default function LogsPage() {
             </ul>
             <div className="flex flex-wrap items-center gap-3 border-t border-[var(--line)] px-4 py-3">
               <span className="num text-sm text-[var(--ink-2)]">{entries.length.toLocaleString("en")} {entries.length === 1 ? "entry" : "entries"} shown, newest first</span>
-              {nextBefore && (
-                <Button variant="outline" onClick={loadOlder} aria-busy={moreBusy}>{moreBusy ? "Loading…" : "Load older"}</Button>
+              {feed.hasOlder && (
+                <Button variant="outline" onClick={feed.loadOlder} aria-busy={feed.olderBusy}>{feed.olderBusy ? "Loading…" : "Load older"}</Button>
               )}
-              {moreError && <span role="alert" className="text-sm text-[var(--bad-text)]">{moreError}</span>}
+              {feed.olderError && <span role="alert" className="text-sm text-[var(--bad-text)]">{feed.olderError}</span>}
             </div>
           </>
         )}

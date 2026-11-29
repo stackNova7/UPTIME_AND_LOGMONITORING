@@ -1,3 +1,0 @@
-module.exports=[50104,a=>{"use strict";var b=a.i(78181),c=a.i(35632),d=a.i(73400),e=a.i(4830),f=a.i(70258);a.s(["default",0,function({params:a}){let{id:g}=(0,c.use)(a),{data:h,error:i,loading:j,refresh:k}=(0,f.f)(`/api/monitors/${g}`);return i?(0,b.jsx)(e.v,{error:i,doing:"load this monitor",onRetry:k}):j||!h?(0,b.jsx)(e.G,{rows:4}):(0,b.jsx)(d.f,{monitor:h})}])}];
-
-//# sourceMappingURL=apps_web_src_app_%28app%29_monitors_%5Bid%5D_edit_page_tsx_00pkh4r32smcu._.js.map

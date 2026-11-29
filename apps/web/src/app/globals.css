@@ -157,6 +157,12 @@ a { color: inherit; }
 }
 @keyframes pulse-soft { 50% { opacity: 0.55; } }
 
+/* Marks a list that updates by itself. The word next to it carries the meaning; the dot is a cue. */
+.live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 9999px; background: var(--good); }
+@media (prefers-reduced-motion: no-preference) {
+  .live-dot { animation: pulse-soft 2s ease-in-out infinite; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }

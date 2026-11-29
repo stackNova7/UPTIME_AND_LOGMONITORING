@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { and, apiKeys, desc, eq, isNull, logEntries, sql, type Db } from "@upm/db";
+import type { IngestLimiter } from "./ingest-limit.js";
+import { WINDOWS as CHART_WINDOWS } from "./read.js";
 
 const LEVELS = ["debug", "info", "warn", "error", "fatal"] as const;
 type Level = (typeof LEVELS)[number];
@@ -21,10 +23,8 @@ export function generateKey(): { key: string; prefix: string } {
 /** Postgres text[] literal for ANY(...); drizzle would otherwise spread a JS array into separate params. */
 const textArray = (values: string[]) => `{${values.map((v) => `"${v.replace(/(["\\])/g, "\\$1")}"`).join(",")}}`;
 
-const WINDOWS = {
-  "24h": { ms: 24 * 3600_000, bucketSeconds: 15 * 60 },
-  "7d": { ms: 7 * 24 * 3600_000, bucketSeconds: 2 * 3600 },
-} as const;
+// The timeline offers the dashboard's day and week windows, with the same bucket sizes.
+const WINDOWS = { "24h": CHART_WINDOWS["24h"], "7d": CHART_WINDOWS["7d"] } as const;
 
 const filterProps = {
   q: { type: "string", maxLength: 200 },
@@ -32,8 +32,71 @@ const filterProps = {
   level: { type: "string", pattern: "^(debug|info|warn|error|fatal)(,(debug|info|warn|error|fatal))*$" },
 } as const;
 
+/**
+ * Page cursor: `<ISO timestamp>~<seq>`. (ts, seq) is a total order, so entries that share a
+ * timestamp (a batch sent without timestamps shares one) are never skipped or repeated across
+ * pages. A bare ISO timestamp is still accepted and means "strictly older than this".
+ */
+export function encodeCursor(ts: Date, seq: string): string {
+  return `${ts.toISOString()}~${seq}`;
+}
+
+function parseCursor(raw: string): { ts: Date; seq?: string } | null {
+  const m = /^([^~]+)(?:~(\d{1,19}))?$/.exec(raw);
+  if (!m) return null;
+  const t = Date.parse(m[1]!);
+  return Number.isNaN(t) ? null : { ts: new Date(t), seq: m[2] };
+}
+
+/**
+ * Turns search input into a prefix query: every word matches as a prefix, so `card_decl` finds
+ * `card_declined` and `time` finds `timeout`. websearch_to_tsquery still does the parsing, so
+ * quotes, `or` and `-exclusions` keep working and odd input stays plain text; the regex only adds
+ * `:*` to each quoted lexeme in its output (lexemes are single-quoted with quotes doubled inside).
+ */
+const prefixQuery = (q: string) =>
+  sql`to_tsquery('simple', regexp_replace(websearch_to_tsquery('simple', ${q})::text, '''((?:[^'']|'''')+)''', '''\\1'':*', 'g'))`;
+
+/** Coalesces live notifications so a busy sender produces at most one event per organization per second. */
+function createLogNotifier(publish: (orgId: string) => void, ms = 1000) {
+  const last = new Map<string, number>();
+  const pending = new Map<string, ReturnType<typeof setTimeout>>();
+  const fire = (orgId: string) => {
+    last.set(orgId, Date.now());
+    pending.delete(orgId);
+    publish(orgId);
+  };
+  return {
+    notify(orgId: string) {
+      if (pending.has(orgId)) return;
+      const wait = (last.get(orgId) ?? 0) + ms - Date.now();
+      if (wait <= 0) return fire(orgId);
+      const t = setTimeout(() => fire(orgId), wait);
+      t.unref?.();
+      pending.set(orgId, t);
+    },
+    close() {
+      for (const t of pending.values()) clearTimeout(t);
+      pending.clear();
+    },
+  };
+}
+
+export interface LogIngestOptions {
+  limiter: IngestLimiter;
+  /** Publishes a live event to the organization's stream. Absent when Redis is not configured. */
+  publish?: (orgId: string, event: { type: "logs" }) => Promise<unknown>;
+}
+
 /** Ingest endpoint. Authenticated by API key, not by session, so it lives outside the session scope. */
-export function registerLogIngestRoutes(app: FastifyInstance, db: Db): void {
+export function registerLogIngestRoutes(app: FastifyInstance, db: Db, opts: LogIngestOptions): void {
+  const notifier = opts.publish
+    ? createLogNotifier((orgId) => {
+        opts.publish!(orgId, { type: "logs" }).catch((err: unknown) => app.log.warn({ err }, "live publish failed"));
+      })
+    : undefined;
+  app.addHook("onClose", async () => notifier?.close());
+
   app.post(
     "/api/logs",
     {
@@ -101,11 +164,20 @@ export function registerLogIngestRoutes(app: FastifyInstance, db: Db): void {
           attrs,
         });
       }
+      // Checked after validation, so a malformed batch does not use up the budget.
+      const allowed = await opts.limiter.take(found.organizationId, rows.length);
+      if (!allowed.ok) {
+        return reply
+          .status(429)
+          .header("retry-after", String(allowed.retryAfterSeconds))
+          .send({ error: `log ingest limit reached for this organization; retry in ${allowed.retryAfterSeconds} s` });
+      }
       await db.insert(logEntries).values(rows);
       // Touch at most once a minute so a busy key does not turn every batch into two writes.
       if (!found.lastUsedAt || now - found.lastUsedAt.getTime() > 60_000) {
         await db.update(apiKeys).set({ lastUsedAt: new Date(now) }).where(eq(apiKeys.id, found.id));
       }
+      notifier?.notify(found.organizationId);
       return reply.status(202).send({ accepted: rows.length });
     },
   );
@@ -153,8 +225,18 @@ export function registerLogReadRoutes(scope: FastifyInstance, db: Db): void {
     const parts = [sql`organization_id = ${orgId}`];
     if (f.service) parts.push(sql`service = ${f.service}`);
     if (f.level) parts.push(sql`level = ANY(${textArray(f.level.split(","))}::text[])`);
-    if (f.q?.trim()) parts.push(sql`search @@ websearch_to_tsquery('simple', ${f.q})`);
+    if (f.q?.trim()) parts.push(sql`search @@ ${prefixQuery(f.q)}`);
     return parts;
+  }
+
+  type Row = { ts: Date; seq: string; service: string; level: Level; message: string; attrs: Record<string, unknown> };
+  const toEntry = (r: Row) => ({ id: String(r.seq), ts: new Date(r.ts).toISOString(), service: r.service, level: r.level, message: r.message, attrs: r.attrs });
+  const windowProps = { from: { type: "string", format: "date-time" }, to: { type: "string", format: "date-time" } } as const;
+
+  /** Highest seq the organization has right now. Anything ingested later is above it. */
+  async function latestSeq(orgId: string): Promise<string> {
+    const { rows } = await db.execute<{ seq: string | null }>(sql`SELECT max(seq) AS seq FROM log_entries WHERE organization_id = ${orgId}`);
+    return String(rows[0]?.seq ?? "0");
   }
 
   scope.get(
@@ -165,31 +247,72 @@ export function registerLogReadRoutes(scope: FastifyInstance, db: Db): void {
           type: "object",
           properties: {
             ...filterProps,
-            from: { type: "string", format: "date-time" },
-            to: { type: "string", format: "date-time" },
-            before: { type: "string", format: "date-time" },
+            ...windowProps,
+            before: { type: "string", maxLength: 64 },
             limit: { type: "integer", minimum: 1, maximum: 200, default: 100 },
           },
         },
       },
     },
-    async (req) => {
+    async (req, reply) => {
       const f = req.query as { q?: string; service?: string; level?: string; from?: string; to?: string; before?: string; limit: number };
+      const before = f.before ? parseCursor(f.before) : undefined;
+      if (before === null) return reply.status(400).send({ error: "before must be a cursor from nextBefore or an ISO timestamp" });
       const from = f.from ? new Date(f.from) : new Date(Date.now() - 24 * 3600_000);
       const parts = filters(req.orgId, f);
       parts.push(sql`ts >= ${from}`);
       if (f.to) parts.push(sql`ts <= ${new Date(f.to)}`);
-      if (f.before) parts.push(sql`ts < ${new Date(f.before)}`);
-      const { rows } = await db.execute<{ ts: Date; service: string; level: Level; message: string; attrs: Record<string, unknown> }>(sql`
-        SELECT ts, service, level, message, attrs FROM log_entries
+      if (before?.seq) parts.push(sql`(ts < ${before.ts} OR (ts = ${before.ts} AND seq < ${before.seq}))`);
+      else if (before) parts.push(sql`ts < ${before.ts}`);
+      // Read before the page, so an entry stored while the page is read is above it and the tail picks it up.
+      const tail = before ? undefined : await latestSeq(req.orgId);
+      const { rows } = await db.execute<Row>(sql`
+        SELECT ts, seq, service, level, message, attrs FROM log_entries
         WHERE ${sql.join(parts, sql` AND `)}
-        ORDER BY ts DESC LIMIT ${f.limit + 1}`);
+        ORDER BY ts DESC, seq DESC LIMIT ${f.limit + 1}`);
       const page = rows.slice(0, f.limit);
+      const last = page[page.length - 1];
       return {
-        entries: page.map((r) => ({ ts: new Date(r.ts).toISOString(), service: r.service, level: r.level, message: r.message, attrs: r.attrs })),
-        // Cursor is the timestamp of the last row on this page; the next page asks for strictly older entries.
-        nextBefore: rows.length > f.limit ? new Date(page[page.length - 1]!.ts).toISOString() : null,
+        entries: page.map(toEntry),
+        nextBefore: rows.length > f.limit && last ? encodeCursor(new Date(last.ts), String(last.seq)) : null,
+        // Only on the first page: where /api/logs/tail should start.
+        ...(tail !== undefined ? { tailAfter: tail } : {}),
       };
+    },
+  );
+
+  /**
+   * Live tail: entries stored after `after` (a seq from tailAfter or a previous tail call) that
+   * match the filters, oldest first. `after` in the response is where the next call starts. It
+   * moves past entries that did not match, so a quiet filter on a busy organization does not
+   * rescan the same rows on every call.
+   */
+  const TAIL_LIMIT = 200;
+  scope.get(
+    "/api/logs/tail",
+    {
+      schema: {
+        querystring: {
+          type: "object",
+          required: ["after"],
+          properties: { ...filterProps, ...windowProps, after: { type: "string", pattern: "^\\d{1,19}$" } },
+        },
+      },
+    },
+    async (req) => {
+      const f = req.query as { q?: string; service?: string; level?: string; from?: string; to?: string; after: string };
+      const upTo = await latestSeq(req.orgId);
+      const parts = filters(req.orgId, f);
+      parts.push(sql`seq > ${f.after}`, sql`seq <= ${upTo}`);
+      if (f.from) parts.push(sql`ts >= ${new Date(f.from)}`);
+      if (f.to) parts.push(sql`ts <= ${new Date(f.to)}`);
+      const { rows } = await db.execute<Row>(sql`
+        SELECT ts, seq, service, level, message, attrs FROM log_entries
+        WHERE ${sql.join(parts, sql` AND `)}
+        ORDER BY seq LIMIT ${TAIL_LIMIT}`);
+      const more = rows.length === TAIL_LIMIT;
+      const after = more ? String(rows[rows.length - 1]!.seq) : BigInt(upTo) > BigInt(f.after) ? upTo : f.after;
+      return { entries: rows.map(toEntry), after, more };
     },
   );
 
