@@ -1,0 +1,38 @@
+# Production override. Use together with the base file:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.prod up -d
+# Only Caddy is reachable from the internet; Postgres, Redis, API and web stay on the private network.
+services:
+  postgres:
+    ports: !reset []
+    restart: unless-stopped
+  redis:
+    ports: !reset []
+    restart: unless-stopped
+  api:
+    image: ghcr.io/stacknova7/uptime_and_logmonitoring/api:latest
+    ports: !reset []
+    environment:
+      BETTER_AUTH_URL: https://${DOMAIN:?set DOMAIN in .env.prod}
+      TRUSTED_ORIGINS: https://${DOMAIN}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_FROM: ${RESEND_FROM:-}
+  worker:
+    image: ghcr.io/stacknova7/uptime_and_logmonitoring/worker:latest
+    environment:
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_FROM: ${RESEND_FROM:-}
+  web:
+    image: ghcr.io/stacknova7/uptime_and_logmonitoring/web:latest
+    ports: !reset []
+  caddy:
+    image: caddy:2-alpine
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env.prod}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+    depends_on: [web, api]
+    restart: unless-stopped
+volumes:
+  caddydata:
