@@ -48,11 +48,11 @@ export default function MonitorDetailPage() {
   const [asTable, setAsTable] = useState(false);
   const [actionError, setActionError] = useState<string>();
 
-  const monitor = useApi<Monitor>(`/api/monitors/${id}`, { interval: 15_000 });
-  const stats = useApi<Stats>(`/api/monitors/${id}/stats?window=${win}`, { interval: 30_000 });
+  const monitor = useApi<Monitor>(`/api/monitors/${id}`, { interval: 30_000, live: true });
+  const stats = useApi<Stats>(`/api/monitors/${id}/stats?window=${win}`, { interval: 60_000, live: true });
   const series = useApi<{ bucketSeconds: number; points: SeriesPoint[] }>(`/api/monitors/${id}/series?window=${win}`, { interval: 30_000 });
-  const incidents = useApi<Incident[]>(`/api/incidents?monitorId=${id}&limit=10`, { interval: 15_000 });
-  const results = useApi<CheckResult[]>(`/api/monitors/${id}/results?limit=25`, { interval: 15_000 });
+  const incidents = useApi<Incident[]>(`/api/incidents?monitorId=${id}&limit=10`, { interval: 30_000, live: true });
+  const results = useApi<CheckResult[]>(`/api/monitors/${id}/results?limit=25`, { interval: 30_000, live: true });
 
   const m = monitor.data;
   if (monitor.error && !m) {

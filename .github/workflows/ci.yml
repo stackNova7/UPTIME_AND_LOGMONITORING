@@ -45,6 +45,11 @@ jobs:
           psql "$DATABASE_URL" -tAc
           "SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'check_results'"
           | grep -q 1
+      - name: Assert the 15-minute rollup exists and matches raw data
+        run: |
+          psql "$DATABASE_URL" -tAc "SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_name = 'check_stats_15m'" | grep -q 1
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CALL refresh_continuous_aggregate('check_stats_15m', NULL, NULL)"
+          psql "$DATABASE_URL" -tAc "SELECT (SELECT coalesce(sum(up+down),0) FROM check_stats_15m) = (SELECT count(*) FROM check_results)" | grep -q t
 
   image:
     needs: test

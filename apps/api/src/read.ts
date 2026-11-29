@@ -146,7 +146,9 @@ export function registerReadRoutes(scope: FastifyInstance, db: Db): void {
     const { ms, bucketSeconds } = WINDOWS[window];
     const since = new Date(Date.now() - ms);
     const bucket = sql.raw(String(bucketSeconds)); // from the WINDOWS table, never user input
-    const { rows } = await db.execute<Record<string, string | Date | null>>(sql`
+    type Row = Record<string, string | Date | null>;
+    const fromRaw = () =>
+      db.execute<Row>(sql`
       SELECT date_bin(make_interval(secs => ${bucket}), checked_at, TIMESTAMPTZ '2000-01-01') AS bucket,
              count(*) FILTER (WHERE status = 'up') AS up,
              count(*) FILTER (WHERE status = 'down') AS down,
@@ -155,6 +157,19 @@ export function registerReadRoutes(scope: FastifyInstance, db: Db): void {
              percentile_cont(0.99) WITHIN GROUP (ORDER BY response_time_ms) FILTER (WHERE status = 'up') AS p99
       FROM check_results WHERE monitor_id = ${id} AND checked_at >= ${since}
       GROUP BY 1 ORDER BY 1`);
+    // 15-minute rollup with merged latency sketches (migration 0005). Percentiles are approximate
+    // (about 1% relative error); the raw path above is exact. Absent without TimescaleDB + Toolkit.
+    const fromRollup = () =>
+      db.execute<Row>(sql`
+      SELECT time_bucket(make_interval(secs => ${bucket}), bucket) AS bucket,
+             sum(up) AS up, sum(down) AS down,
+             approx_percentile(0.50, rollup(latency)) AS p50,
+             approx_percentile(0.95, rollup(latency)) AS p95,
+             approx_percentile(0.99, rollup(latency)) AS p99
+      FROM check_stats_15m WHERE monitor_id = ${id} AND bucket >= ${since}
+      GROUP BY 1 ORDER BY 1`);
+    const useRollup = window !== "24h" && (await hasRollup(db));
+    const { rows } = await (useRollup ? fromRollup().catch(() => fromRaw()) : fromRaw());
     const round = (v: unknown) => (num(v) === null ? null : Math.round(Number(v)));
     return {
       window,
@@ -169,6 +184,23 @@ export function registerReadRoutes(scope: FastifyInstance, db: Db): void {
       })),
     };
   });
+}
+
+let rollupProbe: Promise<boolean> | undefined;
+/** True once check_stats_15m exists. A positive answer is cached; a negative one is rechecked after a minute. */
+function hasRollup(db: Db): Promise<boolean> {
+  rollupProbe ??= db
+    .execute<{ ok: boolean }>(sql`SELECT to_regclass('check_stats_15m') IS NOT NULL AS ok`)
+    .then((r) => {
+      const ok = Boolean(r.rows[0]?.ok);
+      if (!ok) setTimeout(() => (rollupProbe = undefined), 60_000).unref();
+      return ok;
+    })
+    .catch(() => {
+      rollupProbe = undefined;
+      return false;
+    });
+  return rollupProbe;
 }
 
 /** Public status page data. No authentication; exposes names and state only, never URLs. */

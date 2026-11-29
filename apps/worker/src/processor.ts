@@ -4,6 +4,18 @@ import { performHttpCheck, performTcpCheck, type CheckOutcome } from "./check.js
 
 export type Checker = (m: typeof monitors.$inferSelect) => Promise<CheckOutcome>;
 
+/** Pushed to dashboards after each stored result. Fire-and-forget: a lost event only delays a refresh. */
+export type LivePublisher = (orgId: string, event: LiveEvent) => Promise<unknown> | void;
+
+export interface LiveEvent {
+  type: "check";
+  monitorId: string;
+  status: string;
+  responseTimeMs: number | null;
+  checkedAt: string;
+  state: string;
+}
+
 export interface CheckJobData {
   monitorId: string;
   /** Scheduled slot, epoch ms. Becomes check_results.checked_at, which makes the insert idempotent. */
@@ -31,6 +43,7 @@ export async function processCheck(
   job: CheckJobData,
   checker: Checker = defaultChecker,
   incidentOpts: IncidentOptions = {},
+  publish?: LivePublisher,
 ): Promise<boolean> {
   const [monitor] = await db.select().from(monitors).where(eq(monitors.id, job.monitorId));
   if (!monitor || !monitor.isActive) return false;
@@ -53,6 +66,21 @@ export async function processCheck(
   // (retry or crash recovery) cannot count one failure twice.
   if (inserted.length) {
     await recordOutcome(db, job.monitorId, outcome, new Date(job.scheduledFor), incidentOpts);
+    if (publish) {
+      const [now] = await db.select({ state: monitors.state }).from(monitors).where(eq(monitors.id, job.monitorId));
+      try {
+        await publish(monitor.organizationId, {
+          type: "check",
+          monitorId: job.monitorId,
+          status: outcome.status,
+          responseTimeMs: outcome.responseTimeMs ?? null,
+          checkedAt: new Date(job.scheduledFor).toISOString(),
+          state: now?.state ?? monitor.state,
+        });
+      } catch (err) {
+        console.error("live publish failed", err);
+      }
+    }
   }
   return true;
 }

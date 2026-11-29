@@ -12,7 +12,7 @@ await runMigrations(pool);
 
 const trustedOrigins = (process.env.TRUSTED_ORIGINS ?? "").split(",").map((o) => o.trim()).filter(Boolean);
 const auth = createAuth(db, { secret, baseURL: process.env.BETTER_AUTH_URL ?? `http://localhost:${port}`, trustedOrigins });
-const app = buildApp(db, auth);
+const app = buildApp(db, auth, { redisUrl: process.env.REDIS_URL });
 
 const close = async () => {
   await app.close();
