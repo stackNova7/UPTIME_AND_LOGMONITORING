@@ -15,7 +15,10 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/db/package.json packages/db/
 COPY apps/api/package.json apps/api/
 COPY apps/worker/package.json apps/worker/
-RUN pnpm install --prod --frozen-lockfile
+# The lockfile covers every workspace package, so web's manifest must be present even though
+# --filter keeps its dependencies out of this image.
+COPY apps/web/package.json apps/web/
+RUN pnpm install --prod --frozen-lockfile --filter "@upm/${APP}..."
 COPY --from=build /repo/packages/db/dist packages/db/dist
 COPY --from=build /repo/packages/db/migrations packages/db/migrations
 COPY --from=build /repo/apps/${APP}/dist apps/${APP}/dist

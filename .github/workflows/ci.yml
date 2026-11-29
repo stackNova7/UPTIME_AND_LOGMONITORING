@@ -59,7 +59,7 @@ jobs:
       packages: write
     strategy:
       matrix:
-        app: [api, worker]
+        app: [api, worker, web]
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -69,11 +69,14 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Lowercase image owner
+        run: echo "OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
       - uses: docker/build-push-action@v6
         with:
           context: .
-          build-args: APP=${{ matrix.app }}
+          file: ${{ matrix.app == 'web' && 'Dockerfile.web' || 'Dockerfile' }}
+          build-args: ${{ matrix.app != 'web' && format('APP={0}', matrix.app) || '' }}
           push: ${{ github.ref == 'refs/heads/main' }}
-          tags: ghcr.io/${{ github.repository_owner }}/uptime-${{ matrix.app }}:latest
+          tags: ghcr.io/${{ env.OWNER }}/uptime-${{ matrix.app }}:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
