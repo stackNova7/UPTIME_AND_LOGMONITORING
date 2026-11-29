@@ -1,68 +1,121 @@
 # Uptime and log monitoring
 
-Self-hosted uptime monitoring built with Node 22, TypeScript, Fastify, BullMQ and Postgres with TimescaleDB.
+A self-hosted uptime monitor. It checks your websites and ports on a schedule, keeps the history, opens an incident when something stays down, and alerts you on Slack, a webhook or email. Built with Node 22, TypeScript, Fastify, BullMQ, Postgres with TimescaleDB, and a Next.js dashboard.
 
-Status: Phase 1 (walking skeleton). A monitor created through the API is scheduled, checked by a worker, stored in a hypertable and readable through JSON.
+![Monitors list with a pulse tape per monitor](docs/monitors.png)
+
+![Monitor detail with latency percentiles](docs/monitor-detail.png)
+
+## What it does
+
+- HTTP checks (expected status, optional keyword) and TCP port checks, every 30 seconds to 1 hour.
+- Incidents with a flap guard: a monitor goes down after N consecutive failures (default 3) and recovers after M passes (default 2), so one blip never pages anyone.
+- Alerts through an outbox with retries: Slack, generic webhook, Resend email. Reminders every hour, at most 3 per incident.
+- Dashboard with live updates, uptime, p50/p95/p99 latency, 24 hour / 7 day / 30 day charts (each with a table view), and a public status page that shows names and state only, never addresses.
 
 ## Architecture
 
+```mermaid
+flowchart LR
+  Web[Next.js dashboard] -->|/api proxy, cookie session| API
+  API[API: Fastify + Better Auth] --> PG[(Postgres + TimescaleDB)]
+  Sched[Scheduler] -->|due monitors, FOR UPDATE SKIP LOCKED| PG
+  Sched -->|one job per monitor and slot| Q[(BullMQ on Redis)]
+  Q --> Workers[Check workers]
+  Workers -->|insert, ON CONFLICT DO NOTHING| PG
+  Workers -->|incident state machine| PG
+  Workers -->|publish live:orgId| Redis[(Redis pub/sub)]
+  Outbox[Notification dispatcher] -->|pending rows, SKIP LOCKED| PG
+  Outbox --> Slack & Webhook & Email
+  API -->|Server-Sent Events| Web
+  Redis --> API
 ```
-API (Fastify + Better Auth) ──► Postgres (monitors, check_results hypertable)
-                                   ▲        │
-        Scheduler (DB-driven) ─────┘        │ due monitors, FOR UPDATE SKIP LOCKED
-              │                             │
-              ▼                             │
-        BullMQ queue (Redis) ──► Check workers ──► check_results
-```
 
-- **Scheduler** finds monitors whose `next_run_at` has passed, enqueues one job per `(monitor, slot)` with a deterministic job id, and advances `next_run_at` in the same transaction. It never performs a check.
-- **Workers** run the HTTP check with a hard timeout and write the result. They scale horizontally.
-- Editing or deleting a monitor only changes its row, so there is no queue cleanup.
+The decisions worth knowing about:
 
-## Layout
+- **The database is the scheduler.** Each monitor has a `next_run_at`. A tick selects due rows with `FOR UPDATE SKIP LOCKED`, enqueues one BullMQ job per `(monitor, slot)` with a deterministic job id, and advances `next_run_at` in the same transaction. Several schedulers can run at once without double-scheduling, and editing or deleting a monitor needs no queue cleanup.
+- **Results are idempotent.** `check_results.checked_at` is the scheduled slot, not the time the check finished, and `(monitor_id, checked_at)` is unique. A retried or crash-recovered job inserts nothing the second time, and only a newly stored result feeds the incident state machine, so a failure is never counted twice. A test SIGKILLs a real worker mid-check to prove it.
+- **One deadline per check.** A single abort signal covers connect, every redirect hop (followed by hand, max 5) and reading the body. Failures are classified (`timeout`, `dns`, `connection_refused`, `tls`, `keyword_missing`, ...) so incidents carry a real cause.
+- **Incident state is serialised per monitor.** The monitor row is locked `FOR UPDATE` while the outcome is applied, and a partial unique index allows only one open incident per monitor.
+- **Percentiles come from successful checks only**, because a timed-out check has no meaningful latency. For 7 and 30 day charts a Timescale continuous aggregate stores mergeable uddsketches (about 1% error); without TimescaleDB and its Toolkit the API falls back to exact queries on raw rows.
+- **Live updates use Server-Sent Events**, not WebSocket. The data only flows one way, and SSE works with the cookie session and the Next proxy as is. The dashboard refetches on each event and keeps polling as a fallback.
 
-| Path | Purpose |
-|---|---|
-| `apps/api` | Fastify server, Better Auth, monitor CRUD, results endpoint |
-| `apps/worker` | Scheduler and check workers (`WORKER_ROLE=all\|scheduler\|worker`) |
-| `packages/db` | Drizzle schema, forward-only SQL migrations, migration runner |
-
-## Run locally
+## Run it
 
 ```bash
-cp .env.example .env        # set BETTER_AUTH_SECRET
-docker compose up --build   # postgres, redis, api, worker; migrations run on start
+cp .env.example .env        # set BETTER_AUTH_SECRET to a long random string
+docker compose up --build   # postgres, redis, api, worker, web; migrations run on start
 ```
 
+Open http://localhost:3001, create an account, and add a monitor. The account creates your organization.
+
+Want something to look at first? With the stack running:
+
 ```bash
-# sign up (creates your organization), then create a monitor
-curl -c jar -H 'origin: http://localhost:3000' -H 'content-type: application/json' \
-  -d '{"email":"me@example.com","password":"a-long-password","name":"Me"}' \
-  localhost:3000/api/auth/sign-up/email
-curl -b jar -H 'content-type: application/json' \
-  -d '{"name":"example","url":"https://example.com","intervalSeconds":30}' \
-  localhost:3000/api/monitors
-curl -b jar localhost:3000/api/monitors/<id>/results
+API_URL=http://localhost:3000 SEED_ORIGIN=http://localhost:3001 \
+DATABASE_URL=postgres://upm:upm@localhost:5432/upm \
+  pnpm --filter @upm/db seed:demo
 ```
+
+That creates `demo@example.com` (password `correct-horse-battery`) with five monitors, 30 days of history, one open and one resolved incident, and two channels. The demo monitors point at example addresses, so their next check is pushed a day out and the worker will not overwrite the demo history with real DNS failures. Re-run with `--reset` to replace it.
+
+To send email alerts, set `RESEND_API_KEY` and `RESEND_FROM`. Slack and webhook channels need nothing extra.
 
 ## Develop
 
 ```bash
 pnpm install
 pnpm lint && pnpm build && pnpm typecheck
-DATABASE_URL=postgres://upm:upm@localhost:5432/upm pnpm test   # integration tests need Postgres
+DATABASE_URL=postgres://upm:upm@localhost:5432/upm REDIS_URL=redis://localhost:6379 pnpm test
 ```
 
-Without `DATABASE_URL` the integration tests are skipped. On plain Postgres (no TimescaleDB) the migration leaves `check_results` as a regular table; CI runs against the Timescale image and asserts it is a hypertable.
+Run the services separately with `pnpm --filter @upm/api dev`, `pnpm --filter @upm/worker dev` and `pnpm --filter @upm/web dev` (web on port 3001).
+
+Without `DATABASE_URL` and `REDIS_URL` the integration tests are skipped. On plain Postgres the Timescale migrations leave `check_results` as a regular table and skip the rollup; CI runs on the `timescaledb-ha` image and asserts the hypertable and the rollup exist and agree with the raw data.
+
+### Layout
+
+| Path | Purpose |
+|---|---|
+| `apps/api` | Fastify server, Better Auth, monitors, incidents, channels, stats, live stream |
+| `apps/worker` | Scheduler, check workers, incident state machine, notification dispatcher (`WORKER_ROLE=all\|scheduler\|worker`) |
+| `apps/web` | Next.js dashboard and public status page |
+| `packages/db` | Drizzle schema, forward-only SQL migrations, migration runner, demo seed |
+
+### Configuration
+
+| Variable | Used by | Purpose |
+|---|---|---|
+| `DATABASE_URL`, `REDIS_URL` | api, worker | Connections |
+| `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` | api | Session signing and the public origin |
+| `TRUSTED_ORIGINS` | api | Origins allowed to sign in (the web origin) |
+| `API_URL` | web | Where `/api/*` is proxied. Baked in at build time, so it is a build argument in Docker |
+| `RESEND_API_KEY`, `RESEND_FROM` | worker | Email alerts |
+| `WORKER_ROLE`, `WORKER_CONCURRENCY`, `SCHEDULER_TICK_MS`, `QUEUE_NAME` | worker | Scaling and tuning |
 
 ## API
 
+All `/api` routes except auth, the health check and the public status page need a session cookie and are scoped to the caller's organization.
+
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/api/auth/sign-up/email`, `/api/auth/sign-in/email` | Better Auth, cookie sessions |
-| GET, POST | `/api/monitors` | Scoped to the caller's organization |
-| GET, PATCH, DELETE | `/api/monitors/:id` | 404 for other organizations' monitors |
+| POST | `/api/auth/sign-up/email`, `/api/auth/sign-in/email` | Better Auth |
+| GET | `/api/me` | Current user and organization |
+| GET, POST | `/api/monitors` | HTTP or TCP (`tcp://host:port`) |
+| GET, PATCH, DELETE | `/api/monitors/:id` | Other organizations' monitors return 404 |
 | GET | `/api/monitors/:id/results?limit=` | Newest first |
+| GET | `/api/monitors/:id/stats?window=24h\|7d\|30d` | Uptime and p50/p95/p99 |
+| GET | `/api/monitors/:id/series?window=` | Bucketed series for charts |
+| GET | `/api/overview` | Monitors with last 60 checks, 24h uptime, open incident |
+| GET | `/api/incidents?open=&monitorId=` | |
+| POST | `/api/incidents/:id/acknowledge` | |
+| GET, POST, DELETE | `/api/channels`, `/api/channels/:id` | Slack and webhook URLs must be https |
+| GET | `/api/stream` | Server-Sent Events with live check results |
+| GET | `/api/public/status/:slug` | No auth; names and state only |
 | GET | `/health` | |
 
-Design decisions are recorded in the project's `claude/phase-0-decisions.md`.
+## Status and limits
+
+Done: the check engine, incidents and alerts, the dashboard, live updates, rollups, CI with image builds.
+
+Not done yet: log ingestion and search (the "log monitoring" half of the plan), a load test with published numbers, and a deployed instance. `docker compose up` has been built in CI but not yet run end to end, and tests use service containers rather than Testcontainers.
