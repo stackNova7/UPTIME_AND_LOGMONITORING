@@ -97,7 +97,7 @@ export const monitors = pgTable(
       .notNull()
       .references(() => organizations.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
-    type: text("type").notNull().default("http"),
+    type: text("type").$type<"http" | "tcp">().notNull().default("http"),
     url: text("url").notNull(),
     intervalSeconds: integer("interval_seconds").notNull().default(60),
     timeoutMs: integer("timeout_ms").notNull().default(10000),

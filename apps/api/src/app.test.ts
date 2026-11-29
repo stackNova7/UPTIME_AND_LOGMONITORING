@@ -97,6 +97,21 @@ d("API (real Postgres)", () => {
     expect((await post({ name: "x", url: "tcp://no-port" })).statusCode).toBe(400);
   });
 
+  it("keeps type and url consistent when a monitor is edited", async () => {
+    const cookie = await signUp(`edit-${Date.now()}@example.com`);
+    const m = (await app.inject({ method: "POST", url: "/api/monitors", headers: { cookie }, payload: { name: "e", url: "https://example.com" } })).json();
+    const patch = (payload: object) => app.inject({ method: "PATCH", url: `/api/monitors/${m.id}`, headers: { cookie }, payload });
+
+    const toTcp = await patch({ url: "tcp://db.internal:5432" });
+    expect(toTcp.statusCode).toBe(200);
+    expect(toTcp.json()).toMatchObject({ type: "tcp", url: "tcp://db.internal:5432" });
+    expect((await patch({ url: "tcp://no-port" })).statusCode).toBe(400);
+    expect((await patch({ type: "http" })).statusCode).toBe(400); // tcp url cannot become http by type alone
+    const back = await patch({ url: "https://example.org", name: "renamed" });
+    expect(back.json()).toMatchObject({ type: "http", url: "https://example.org", name: "renamed" });
+    expect((await patch({ name: "again" })).statusCode).toBe(200);
+  });
+
   it("manages notification channels and validates their config", async () => {
     const cookie = await signUp(`ch-${Date.now()}@example.com`);
     const post = (payload: object) => app.inject({ method: "POST", url: "/api/channels", headers: { cookie }, payload });

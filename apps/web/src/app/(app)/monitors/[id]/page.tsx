@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useState } from "react";
-import { ChevronLeft, ExternalLink, Pause, Play, Trash2 } from "lucide-react";
+import { ChevronLeft, ExternalLink, Pause, Pencil, Play, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
@@ -114,6 +114,11 @@ export default function MonitorDetailPage() {
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Button variant="outline" asChild>
+            <Link href={`/monitors/${m.id}/edit`}>
+              <Pencil aria-hidden /> Edit
+            </Link>
+          </Button>
           <Button variant="outline" onClick={() => patch({ isActive: !m.isActive })}>
             {m.isActive ? <><Pause aria-hidden /> Pause checks</> : <><Play aria-hidden /> Resume checks</>}
           </Button>
