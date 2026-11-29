@@ -41,6 +41,26 @@ d("logs (real Postgres)", () => {
   const ingest = (key: string | undefined, payload: unknown) =>
     app.inject({ method: "POST", url: "/api/logs", headers: key ? { authorization: `Bearer ${key}` } : {}, payload: payload as object });
 
+  /**
+   * The timeline rollup (TimescaleDB only) shows entries newer than its last refresh at once,
+   * but entries that land in buckets it already refreshed wait for its next run (every 5
+   * minutes). Tests insert backdated entries, so they refresh it, as that run would.
+   */
+  async function refreshRollup() {
+    const exists = await db.execute<{ ok: boolean }>(sql`SELECT to_regclass('log_counts_15m') IS NOT NULL AS ok`);
+    if (!exists.rows[0]?.ok) return;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await db.execute(sql`CALL refresh_continuous_aggregate('log_counts_15m', NULL, NULL)`);
+        return;
+      } catch (err) {
+        // The policy's own run may be refreshing at the same moment.
+        if (attempt > 20 || !String((err as { cause?: Error }).cause?.message ?? err).includes("concurrent refresh")) throw err;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    }
+  }
+
   it("stores only a hash of the key, shows the key once, and revokes", async () => {
     const { cookie, orgId } = await signUp("keys");
     const k = await newKey(cookie);
@@ -206,6 +226,102 @@ d("logs (real Postgres)", () => {
     expect(again.after).toBe(tail.after);
   });
 
+  it("finds rare matches past the recently scanned rows, through the indexes, in order and without gaps", async () => {
+    // Only the newest 50 rows are tested directly, so anything older needs step 2.
+    const small = buildApp(db, createAuth(db, { secret: "test-secret-test-secret-test-secret-1234", baseURL: "http://localhost:3000" }), {
+      logSearchScanRows: 50,
+    });
+    await small.ready();
+    try {
+      const { cookie, orgId } = await signUp("two-step");
+      // 300 routine rows over the last 2 hours, and below them 7 rare rows and 5 errors spread
+      // over the last 3 days, so step 2 has to widen its window past 1 h, 6 h and 1 day.
+      await db.execute(sql`
+        INSERT INTO log_entries (organization_id, ts, service, level, message)
+        SELECT ${orgId}, now() - make_interval(secs => g * 24), 'api', 'info', 'checkout page served'
+        FROM generate_series(1, 300) g`);
+      await db.execute(sql`
+        INSERT INTO log_entries (organization_id, ts, service, level, message)
+        SELECT ${orgId}, now() - make_interval(hours => 3 + g * 9), 'billing', 'warn', 'ledger reconciliation_drift ' || g
+        FROM generate_series(1, 7) g`);
+      await db.execute(sql`
+        INSERT INTO log_entries (organization_id, ts, service, level, message)
+        SELECT ${orgId}, now() - make_interval(hours => 5 + g * 11), 'billing', 'error', 'charge failed ' || g
+        FROM generate_series(1, 5) g`);
+      const from = encodeURIComponent(new Date(Date.now() - 7 * 24 * 3600_000).toISOString());
+      const get = async (qs: string) => {
+        const res = await small.inject({ method: "GET", url: `/api/logs?from=${from}&${qs}`, headers: { cookie } });
+        expect(res.statusCode).toBe(200);
+        return res.json() as { entries: { id: string; ts: string; message: string; level: string }[]; nextBefore: string | null };
+      };
+
+      const rare = await get("q=reconcil");
+      expect(rare.entries.map((e) => e.message)).toEqual(Array.from({ length: 7 }, (_, i) => `ledger reconciliation_drift ${i + 1}`));
+      expect((await get("q=zzzz")).entries).toHaveLength(0);
+      const errors = await get("level=error,fatal");
+      expect(errors.entries.map((e) => e.message)).toEqual(Array.from({ length: 5 }, (_, i) => `charge failed ${i + 1}`));
+      expect((await get("level=warn,error,fatal")).entries).toHaveLength(12);
+      // A common term is answered from the recent rows and still returns the newest first.
+      const common = await get("q=checkout&limit=10");
+      expect(common.entries).toHaveLength(10);
+      expect(common.entries[0]!.message).toBe("checkout page served");
+
+      // Paging through the rare matches two at a time visits each exactly once, newest first.
+      const seen: string[] = [];
+      let before: string | null = null;
+      do {
+        const page = await get(`q=reconcil&limit=2${before ? `&before=${encodeURIComponent(before)}` : ""}`);
+        seen.push(...page.entries.map((e) => e.message));
+        before = page.nextBefore;
+      } while (before);
+      expect(seen).toEqual(rare.entries.map((e) => e.message));
+    } finally {
+      await small.close();
+    }
+  });
+
+  it("pages through rows that differ only in microseconds", async () => {
+    const { cookie, orgId } = await signUp("micros");
+    // 30 rows inside one millisecond: a cursor rounded to milliseconds would skip some.
+    await db.execute(sql`
+      INSERT INTO log_entries (organization_id, ts, service, level, message)
+      SELECT ${orgId}, date_trunc('milliseconds', now()) - interval '1 minute' + make_interval(secs => g / 1000000.0), 's', 'info', 'm' || g
+      FROM generate_series(1, 30) g`);
+    const seen: string[] = [];
+    let before: string | null = null;
+    do {
+      const qs: string = `limit=7${before ? `&before=${encodeURIComponent(before)}` : ""}`;
+      const page = (await app.inject({ method: "GET", url: `/api/logs?${qs}`, headers: { cookie } })).json();
+      seen.push(...page.entries.map((e: { message: string }) => e.message));
+      before = page.nextBefore;
+    } while (before);
+    expect(seen).toHaveLength(30);
+    expect(new Set(seen).size).toBe(30);
+  });
+
+  it("counts the timeline the same as the raw rows, with service and level filters", async () => {
+    const { cookie, orgId } = await signUp("timeline-filters");
+    await db.execute(sql`
+      INSERT INTO log_entries (organization_id, ts, service, level, message)
+      SELECT ${orgId}, now() - make_interval(mins => g * 7),
+             (ARRAY['api', 'web'])[1 + g % 2], (ARRAY['info', 'warn', 'error'])[1 + g % 3], 'line ' || g
+      FROM generate_series(1, 400) g`);
+    await refreshRollup();
+    const raw = async (where: string) =>
+      Number((await db.execute<{ n: string }>(sql.raw(`SELECT count(*) AS n FROM log_entries WHERE organization_id = '${orgId}' AND ts >= now() - interval '7 days' AND ${where}`))).rows[0]!.n);
+    const timeline = async (qs: string) => {
+      const res = (await app.inject({ method: "GET", url: `/api/logs/timeline?window=7d&${qs}`, headers: { cookie } })).json();
+      return {
+        total: res.buckets.reduce((n: number, b: { total: number }) => n + b.total, 0),
+        errors: res.buckets.reduce((n: number, b: { errors: number }) => n + b.errors, 0),
+      };
+    };
+    expect(await timeline("")).toEqual({ total: await raw("true"), errors: await raw("level = 'error'") });
+    expect((await timeline("service=web")).total).toBe(await raw("service = 'web'"));
+    expect((await timeline("level=warn,error")).total).toBe(await raw("level IN ('warn', 'error')"));
+    expect((await timeline("q=line")).total).toBe(400);
+  });
+
   it("limits entries per organization per minute and says when to retry", async () => {
     const limited = buildApp(db, createAuth(db, { secret: "test-secret-test-secret-test-secret-1234", baseURL: "http://localhost:3000" }), {
       logIngestPerMinute: 10,
@@ -240,6 +356,7 @@ d("logs (real Postgres)", () => {
     });
     const m = (await app.inject({ method: "POST", url: "/api/monitors", headers: { cookie }, payload: { name: "Checkout", url: "https://example.com" } })).json();
     await db.execute(sql`INSERT INTO incidents (monitor_id, started_at, cause) VALUES (${m.id}, now() - interval '25 minutes', 'Returned 503')`);
+    await refreshRollup();
 
     const res = (await app.inject({ method: "GET", url: "/api/logs/timeline?window=24h", headers: { cookie } })).json();
     expect(res.bucketSeconds).toBe(900);

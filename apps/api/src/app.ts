@@ -66,6 +66,8 @@ export interface AppOptions {
   redisUrl?: string;
   /** Log entries an organization may send per minute; 0 turns the limit off. Default 60,000. */
   logIngestPerMinute?: number;
+  /** Newest rows a filtered log search tests before using the indexes (tests set it low). */
+  logSearchScanRows?: number;
 }
 
 export function buildApp(db: Db, auth: Auth, opts: AppOptions = {}): FastifyInstance {
@@ -132,7 +134,7 @@ export function buildApp(db: Db, auth: Auth, opts: AppOptions = {}): FastifyInst
 
     registerReadRoutes(scope, db);
     registerLiveRoutes(scope, opts.redisUrl);
-    registerLogReadRoutes(scope, db);
+    registerLogReadRoutes(scope, db, { recentScanRows: opts.logSearchScanRows });
 
     scope.get("/api/monitors", async (req) =>
       db.select().from(monitors).where(eq(monitors.organizationId, req.orgId)).orderBy(desc(monitors.createdAt)),

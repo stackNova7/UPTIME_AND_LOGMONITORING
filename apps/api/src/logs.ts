@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { and, apiKeys, desc, eq, isNull, logEntries, sql, type Db } from "@upm/db";
+import { and, apiKeys, desc, eq, isNull, logEntries, sql, type Db, type SQL } from "@upm/db";
 import type { IngestLimiter } from "./ingest-limit.js";
-import { WINDOWS as CHART_WINDOWS } from "./read.js";
+import { WINDOWS as CHART_WINDOWS, hasRelation } from "./read.js";
 
 const LEVELS = ["debug", "info", "warn", "error", "fatal"] as const;
 type Level = (typeof LEVELS)[number];
@@ -35,18 +35,24 @@ const filterProps = {
 /**
  * Page cursor: `<ISO timestamp>~<seq>`. (ts, seq) is a total order, so entries that share a
  * timestamp (a batch sent without timestamps shares one) are never skipped or repeated across
- * pages. A bare ISO timestamp is still accepted and means "strictly older than this".
+ * pages. The timestamp keeps Postgres's microseconds (TS_TEXT below): a JavaScript Date rounds to
+ * the millisecond, and rows inside that millisecond would fall between two pages.
+ * A bare ISO timestamp is still accepted and means "strictly older than this".
  */
-export function encodeCursor(ts: Date, seq: string): string {
-  return `${ts.toISOString()}~${seq}`;
+export function encodeCursor(tsText: string, seq: string): string {
+  return `${tsText}~${seq}`;
 }
 
-function parseCursor(raw: string): { ts: Date; seq?: string } | null {
-  const m = /^([^~]+)(?:~(\d{1,19}))?$/.exec(raw);
+/** `text` goes to Postgres as written (it was checked to parse), so no precision is lost. */
+function parseCursor(raw: string): { ts: Date; text: string; seq?: string } | null {
+  const m = /^(\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:?\d{2}))(?:~(\d{1,19}))?$/.exec(raw);
   if (!m) return null;
   const t = Date.parse(m[1]!);
-  return Number.isNaN(t) ? null : { ts: new Date(t), seq: m[2] };
+  return Number.isNaN(t) ? null : { ts: new Date(t), text: m[1]!, seq: m[2] };
 }
+
+/** A row's timestamp as UTC ISO text with all six fractional digits, for cursors. */
+const tsText = (col: string) => sql.raw(`to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS ts_text`);
 
 /**
  * Turns search input into a prefix query: every word matches as a prefix, so `card_decl` finds
@@ -183,8 +189,17 @@ export function registerLogIngestRoutes(app: FastifyInstance, db: Db, opts: LogI
   );
 }
 
+export interface LogReadOptions {
+  /**
+   * How many of the newest rows a filtered search tests before it turns to the indexes. Common
+   * terms are answered within them; rare ones go to the full-text or level index. Default 20,000.
+   */
+  recentScanRows?: number;
+}
+
 /** Key management and search. Session-authenticated and scoped to the caller's organization. */
-export function registerLogReadRoutes(scope: FastifyInstance, db: Db): void {
+export function registerLogReadRoutes(scope: FastifyInstance, db: Db, opts: LogReadOptions = {}): void {
+  const recentScanRows = opts.recentScanRows ?? 20_000;
   const idParams = { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } } } as const;
 
   scope.get("/api/api-keys", async (req) =>
@@ -220,16 +235,79 @@ export function registerLogReadRoutes(scope: FastifyInstance, db: Db): void {
     return revoked.length ? reply.status(204).send() : reply.status(404).send({ error: "not found" });
   });
 
-  /** WHERE conditions shared by search and the timeline. Time bounds are added by the caller. */
-  function filters(orgId: string, f: { q?: string; service?: string; level?: string }) {
-    const parts = [sql`organization_id = ${orgId}`];
-    if (f.service) parts.push(sql`service = ${f.service}`);
-    if (f.level) parts.push(sql`level = ANY(${textArray(f.level.split(","))}::text[])`);
-    if (f.q?.trim()) parts.push(sql`search @@ ${prefixQuery(f.q)}`);
-    return parts;
+  /**
+   * WHERE conditions shared by search, tail and the timeline, in two groups. `indexed`
+   * (organization, service) is served in time order by the (organization[, service], ts) indexes;
+   * `selective` (level, text) is not, see searchPage. Time bounds are added by the caller.
+   */
+  function filterGroups(orgId: string, f: { q?: string; service?: string; level?: string }) {
+    const indexed: SQL[] = [sql`organization_id = ${orgId}`];
+    if (f.service) indexed.push(sql`service = ${f.service}`);
+    const selective: SQL[] = [];
+    if (f.level) selective.push(sql`level = ANY(${textArray(f.level.split(","))}::text[])`);
+    if (f.q?.trim()) selective.push(sql`search @@ ${prefixQuery(f.q)}`);
+    return { indexed, selective };
   }
+  function filters(orgId: string, f: { q?: string; service?: string; level?: string }): SQL[] {
+    const { indexed, selective } = filterGroups(orgId, f);
+    return [...indexed, ...selective];
+  }
+  const all = (parts: SQL[]) => sql.join(parts, sql` AND `);
 
-  type Row = { ts: Date; seq: string; service: string; level: Level; message: string; attrs: Record<string, unknown> };
+  type Row = { ts: Date; ts_text: string; seq: string; service: string; level: Level; message: string; attrs: Record<string, unknown> };
+  const COLUMNS = sql.raw("ts, seq, service, level, message, attrs");
+
+  /**
+   * The newest `take` rows, newest first, matching `base` (indexed filters, time range, cursor)
+   * and `selective`.
+   *
+   * With no selective filter, walking the (organization, ts) index newest first is ideal. With
+   * one, Postgres still walks that index and tests each row, betting it meets enough matches
+   * early. When matches are rare it tests every row in range: 25 to 39 s for a search with no
+   * match at 5.4 million rows. So a selective search runs in two steps:
+   *
+   *   1. Test only the newest `recentScanRows` rows. Common terms and levels are answered here,
+   *      and so is every search on an organization with fewer rows than that in range.
+   *   2. Otherwise matches are rare near the top. Collect them through the full-text index (or
+   *      the warn/error/fatal index) instead, over windows growing back from the upper bound:
+   *      1 hour, 6 hours, 1 day, then the whole range, stopping at the first window that holds
+   *      enough. The windows keep a term that is rare now but was common last week from reading
+   *      every old match. MATERIALIZED stops the planner from turning step 2 back into a walk.
+   */
+  async function searchPage(orgId: string, base: SQL[], selective: SQL[], take: number, from: Date, upper: Date): Promise<Row[]> {
+    if (!selective.length) {
+      const { rows } = await db.execute<Row>(sql`
+        SELECT ${COLUMNS}, ${tsText("ts")} FROM log_entries WHERE ${all(base)}
+        ORDER BY ts DESC, seq DESC LIMIT ${take}`);
+      return rows;
+    }
+
+    const step1 = await db.execute<{ scanned: string; hits: Row[] | null }>(sql`
+      WITH recent AS MATERIALIZED (
+        SELECT ${COLUMNS}, search, ${tsText("ts")} FROM log_entries WHERE ${all(base)}
+        ORDER BY ts DESC, seq DESC LIMIT ${recentScanRows})
+      SELECT (SELECT count(*) FROM recent) AS scanned,
+             (SELECT json_agg(h) FROM (
+                SELECT ${COLUMNS}, ts_text FROM recent WHERE ${all(selective)}
+                ORDER BY ts DESC, seq DESC LIMIT ${take}) h) AS hits`);
+    const { scanned, hits } = step1.rows[0]!;
+    // Enough matches, or every row in range was tested: either way this is the answer.
+    if ((hits?.length ?? 0) >= take || Number(scanned) < recentScanRows) return hits ?? [];
+
+    const hour = 3600_000;
+    const starts = [1, 6, 24].map((h) => new Date(upper.getTime() - h * hour)).filter((t) => t > from);
+    for (const start of [...starts, from]) {
+      const { rows } = await db.execute<Row>(sql`
+        WITH m AS MATERIALIZED (
+          SELECT ts, seq FROM log_entries WHERE ${all([...base, ...selective])} AND ts >= ${start}),
+        top AS (SELECT ts, seq FROM m ORDER BY ts DESC, seq DESC LIMIT ${take})
+        SELECT l.ts, l.seq, l.service, l.level, l.message, l.attrs, ${tsText("l.ts")}
+        FROM top JOIN log_entries l ON l.organization_id = ${orgId} AND l.ts = top.ts AND l.seq = top.seq
+        ORDER BY l.ts DESC, l.seq DESC`);
+      if (rows.length >= take || start === from) return rows;
+    }
+    return [];
+  }
   const toEntry = (r: Row) => ({ id: String(r.seq), ts: new Date(r.ts).toISOString(), service: r.service, level: r.level, message: r.message, attrs: r.attrs });
   const windowProps = { from: { type: "string", format: "date-time" }, to: { type: "string", format: "date-time" } } as const;
 
@@ -259,22 +337,20 @@ export function registerLogReadRoutes(scope: FastifyInstance, db: Db): void {
       const before = f.before ? parseCursor(f.before) : undefined;
       if (before === null) return reply.status(400).send({ error: "before must be a cursor from nextBefore or an ISO timestamp" });
       const from = f.from ? new Date(f.from) : new Date(Date.now() - 24 * 3600_000);
-      const parts = filters(req.orgId, f);
-      parts.push(sql`ts >= ${from}`);
-      if (f.to) parts.push(sql`ts <= ${new Date(f.to)}`);
-      if (before?.seq) parts.push(sql`(ts < ${before.ts} OR (ts = ${before.ts} AND seq < ${before.seq}))`);
-      else if (before) parts.push(sql`ts < ${before.ts}`);
+      const { indexed, selective } = filterGroups(req.orgId, f);
+      const base = [...indexed, sql`ts >= ${from}`];
+      if (f.to) base.push(sql`ts <= ${new Date(f.to)}`);
+      if (before?.seq) base.push(sql`(ts < ${before.text}::timestamptz OR (ts = ${before.text}::timestamptz AND seq < ${before.seq}))`);
+      else if (before) base.push(sql`ts < ${before.text}::timestamptz`);
       // Read before the page, so an entry stored while the page is read is above it and the tail picks it up.
       const tail = before ? undefined : await latestSeq(req.orgId);
-      const { rows } = await db.execute<Row>(sql`
-        SELECT ts, seq, service, level, message, attrs FROM log_entries
-        WHERE ${sql.join(parts, sql` AND `)}
-        ORDER BY ts DESC, seq DESC LIMIT ${f.limit + 1}`);
+      const upper = new Date(Math.min(Date.now(), before?.ts.getTime() ?? Infinity, f.to ? Date.parse(f.to) : Infinity));
+      const rows = await searchPage(req.orgId, base, selective, f.limit + 1, from, upper);
       const page = rows.slice(0, f.limit);
       const last = page[page.length - 1];
       return {
         entries: page.map(toEntry),
-        nextBefore: rows.length > f.limit && last ? encodeCursor(new Date(last.ts), String(last.seq)) : null,
+        nextBefore: rows.length > f.limit && last ? encodeCursor(last.ts_text, String(last.seq)) : null,
         // Only on the first page: where /api/logs/tail should start.
         ...(tail !== undefined ? { tailAfter: tail } : {}),
       };
@@ -340,19 +416,27 @@ export function registerLogReadRoutes(scope: FastifyInstance, db: Db): void {
       const { ms, bucketSeconds } = WINDOWS[f.window];
       const since = new Date(Date.now() - ms);
       const bucket = sql.raw(String(bucketSeconds)); // from the WINDOWS table, never user input
-      const cond = sql.join(filters(req.orgId, f), sql` AND `);
-      const { rows } = await db.execute<{ t: Date; total: string; errors: string }>(sql`
-        WITH b AS (
-          SELECT generate_series(
-            date_bin(make_interval(secs => ${bucket}), ${since}::timestamptz, TIMESTAMPTZ '2000-01-01'),
-            date_bin(make_interval(secs => ${bucket}), now(), TIMESTAMPTZ '2000-01-01'),
-            make_interval(secs => ${bucket})) AS t)
-        SELECT b.t, count(l.ts) AS total, count(l.ts) FILTER (WHERE l.level IN ('error', 'fatal')) AS errors
-        FROM b LEFT JOIN LATERAL (
-          SELECT ts, level FROM log_entries
-          WHERE ${cond} AND ts >= b.t AND ts < b.t + make_interval(secs => ${bucket})
-        ) l ON true
-        GROUP BY b.t ORDER BY b.t`);
+      const bin = (col: SQL) => sql`date_bin(make_interval(secs => ${bucket}), ${col}, TIMESTAMPTZ '2000-01-01')`;
+      const first = bin(sql`${since}::timestamptz`);
+      // Without a text search, counts come from the 15-minute rollup (migration 0009): a few
+      // thousand rows instead of every log line in the window, which took 29 s for 7 days at 5.4
+      // million rows. A text search has to look at the lines themselves, in one pass.
+      const fromRollup = !f.q?.trim() && (await hasRelation(db, "log_counts_15m"));
+      const counts = fromRollup
+        ? sql`
+          SELECT ${bin(sql`bucket`)} AS t, sum(n) AS total, sum(n) FILTER (WHERE level IN ('error', 'fatal')) AS errors
+          FROM log_counts_15m WHERE ${all(filters(req.orgId, f))} AND bucket >= ${first}
+          GROUP BY 1`
+        : sql`
+          SELECT ${bin(sql`ts`)} AS t, count(*) AS total, count(*) FILTER (WHERE level IN ('error', 'fatal')) AS errors
+          FROM log_entries WHERE ${all(filters(req.orgId, f))} AND ts >= ${first}
+          GROUP BY 1`;
+      const { rows } = await db.execute<{ t: Date; total: string | null; errors: string | null }>(sql`
+        WITH b AS (SELECT generate_series(${first}, ${bin(sql`now()`)}, make_interval(secs => ${bucket})) AS t),
+        c AS (${counts})
+        SELECT b.t, coalesce(c.total, 0) AS total, coalesce(c.errors, 0) AS errors
+        FROM b LEFT JOIN c ON c.t = b.t
+        ORDER BY b.t`);
       const inc = await db.execute<{ id: string; monitor_id: string; name: string; started_at: Date; resolved_at: Date | null }>(sql`
         SELECT i.id, i.monitor_id, m.name, i.started_at, i.resolved_at
         FROM incidents i JOIN monitors m ON m.id = i.monitor_id
