@@ -5,7 +5,8 @@
  *   API_URL=http://localhost:3000 DATABASE_URL=... pnpm --filter @upm/db seed:demo [--reset]
  *
  * The account is created through the API (Better Auth hashes the password); history is written
- * with SQL because 190k rows would take forever over HTTP. Demo monitors point at example
+ * with SQL because 190k rows would take forever over HTTP. Logs get a week of ordinary traffic and
+ * error bursts that line up with the two incidents. Demo monitors point at example
  * addresses, so their next check is pushed a day out: the worker will not replace the demo
  * history with real DNS failures. Re-running needs --reset, which deletes the org's monitors.
  */
@@ -40,6 +41,8 @@ try {
     if (!reset) throw new Error(`${email} already has ${existing} monitors; pass --reset to replace them`);
     await db.execute(sql`DELETE FROM monitors WHERE organization_id = ${orgId}`);
     await db.execute(sql`DELETE FROM notification_channels WHERE organization_id = ${orgId}`);
+    await db.execute(sql`DELETE FROM log_entries WHERE organization_id = ${orgId}`);
+    await db.execute(sql`DELETE FROM api_keys WHERE organization_id = ${orgId}`);
   }
 
   const demo = [
@@ -91,9 +94,38 @@ try {
       (${orgId}, 'slack', '#ops-alerts', ${JSON.stringify({ url: "https://hooks.slack.com/services/T000/B000/DEMO" })}::jsonb),
       (${orgId}, 'webhook', 'PagerDuty bridge', ${JSON.stringify({ url: "https://example.com/hooks/uptime" })}::jsonb)`);
 
+  // Logs: steady traffic from three services, then error bursts during both incidents.
+  await db.execute(sql`
+    INSERT INTO log_entries (organization_id, ts, service, level, message, attrs)
+    SELECT ${orgId}, t, svc,
+           CASE WHEN r < 0.80 THEN 'info' WHEN r < 0.93 THEN 'debug' WHEN r < 0.985 THEN 'warn' ELSE 'error' END,
+           CASE WHEN r < 0.80 THEN (array['GET /health 200','order created','cache warmed','user signed in','job completed','GET /api/overview 200'])[1 + floor(m * 6)::int]
+                WHEN r < 0.93 THEN (array['rendered /checkout','session refreshed','config reloaded'])[1 + floor(m * 3)::int]
+                WHEN r < 0.985 THEN (array['slow query took 1200ms','retrying upstream request','queue depth high'])[1 + floor(m * 3)::int]
+                ELSE (array['connection reset by peer','request failed with status 502','database connection pool exhausted'])[1 + floor(m * 3)::int] END,
+           jsonb_build_object('requestId', substr(md5(random()::text), 1, 12), 'durationMs', (random() * 400)::int)
+    FROM (SELECT t, (array['api','web','worker'])[1 + floor(random() * 3)::int] AS svc, random() AS r, random() AS m
+          FROM generate_series(now() - interval '7 days', now(), interval '45 seconds') t) s`);
+  await db.execute(sql`
+    INSERT INTO log_entries (organization_id, ts, service, level, message, attrs)
+    SELECT ${orgId}, t, 'checkout',
+           CASE WHEN random() < 0.1 THEN 'fatal' ELSE 'error' END,
+           (array['payment failed: card_declined for order ' || (4000 + (random() * 900)::int), 'upstream timeout after 5000ms calling payments', 'Returned 503 from payments gateway'])[1 + floor(random() * 3)::int],
+           jsonb_build_object('order', 4000 + (random() * 900)::int, 'region', 'ap-south-1')
+    FROM generate_series(now() - interval '12 minutes', now(), interval '3 seconds') t`);
+  await db.execute(sql`
+    INSERT INTO log_entries (organization_id, ts, service, level, message, attrs)
+    SELECT ${orgId}, t, 'api', 'error', 'health check handler failed: database connection pool exhausted', jsonb_build_object('pool', 'primary')
+    FROM generate_series(now() - interval '2 days' - interval '2 minutes', now() - interval '2 days' + interval '14 minutes', interval '2 seconds') t`);
+
+  const keyRes = await fetch(`${apiUrl}/api/api-keys`, { method: "POST", headers: { cookie, origin, "content-type": "application/json" }, body: JSON.stringify({ name: "Demo ingest key" }) });
+  const demoKey = keyRes.ok ? ((await keyRes.json()) as { key: string }).key : undefined;
+
   const slug = (await db.execute<{ slug: string }>(sql`SELECT slug FROM organizations WHERE id = ${orgId}`)).rows[0]!.slug;
-  console.log(`Seeded ${demo.length} monitors for ${email} (password: ${password}).`);
+  const logCount = (await db.execute<{ n: string }>(sql`SELECT count(*) AS n FROM log_entries WHERE organization_id = ${orgId}`)).rows[0]!.n;
+  console.log(`Seeded ${demo.length} monitors for ${email} and ${logCount} log entries (password: ${password}).`);
   console.log(`Public status page: /status/${slug}`);
+  if (demoKey) console.log(`Demo API key (shown once): ${demoKey}`);
 } finally {
   await pool.end();
 }

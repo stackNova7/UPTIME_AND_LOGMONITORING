@@ -3,6 +3,7 @@ import { Redis } from "ioredis";
 import { createDb, runMigrations } from "@upm/db";
 import { createSender, dispatchPending } from "./notify.js";
 import { processCheck } from "./processor.js";
+import { purgeOldLogs } from "./retention.js";
 import { schedulerTick } from "./scheduler.js";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -37,10 +38,24 @@ const queue = new Queue(QUEUE, {
 const deadQueue = new Queue(DEAD_QUEUE, { connection });
 
 let timer: NodeJS.Timeout | undefined;
+let retentionTimer: NodeJS.Timeout | undefined;
 let dispatchTimer: NodeJS.Timeout | undefined;
 let worker: Worker | undefined;
 
 if (role === "all" || role === "scheduler") {
+  // Log retention rides along with the scheduler role; running it twice is harmless.
+  const logDays = Number(process.env.LOG_RETENTION_DAYS ?? 14);
+  const purge = async () => {
+    try {
+      const n = await purgeOldLogs(db, logDays);
+      if (n > 0) console.log(`retention: deleted ${n} log entries older than ${logDays} days`);
+    } catch (err) {
+      console.error("log retention failed", err);
+    }
+  };
+  void purge();
+  retentionTimer = setInterval(purge, 3600_000);
+
   let running = false;
   timer = setInterval(async () => {
     if (running) return; // never overlap ticks
@@ -97,6 +112,7 @@ console.log(`worker started (role=${role}, concurrency=${concurrency})`);
 
 async function shutdown() {
   if (timer) clearInterval(timer);
+  if (retentionTimer) clearInterval(retentionTimer);
   if (dispatchTimer) clearInterval(dispatchTimer);
   await worker?.close();
   await queue.close();

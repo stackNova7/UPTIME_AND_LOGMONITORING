@@ -86,11 +86,39 @@
         "x-next-revalidate-tag-token"
       ]
     },
+    "/api-keys": {
+      "routeType": "page",
+      "response": "complete",
+      "compute": "static",
+      "htmlSize": 17190,
+      "experimentalBypassFor": [
+        {
+          "type": "header",
+          "key": "next-action"
+        },
+        {
+          "type": "header",
+          "key": "content-type",
+          "value": "multipart/form-data;.*"
+        }
+      ],
+      "initialRevalidateSeconds": false,
+      "srcRoute": "/api-keys",
+      "dataRoute": "/api-keys.rsc",
+      "allowHeader": [
+        "host",
+        "x-matched-path",
+        "x-prerender-revalidate",
+        "x-prerender-revalidate-if-generated",
+        "x-next-revalidated-tags",
+        "x-next-revalidate-tag-token"
+      ]
+    },
     "/channels": {
       "routeType": "page",
       "response": "complete",
       "compute": "static",
-      "htmlSize": 16423,
+      "htmlSize": 17771,
       "experimentalBypassFor": [
         {
           "type": "header",
@@ -150,7 +178,7 @@
       "routeType": "page",
       "response": "complete",
       "compute": "static",
-      "htmlSize": 14744,
+      "htmlSize": 16092,
       "experimentalBypassFor": [
         {
           "type": "header",
@@ -202,11 +230,39 @@
         "x-next-revalidate-tag-token"
       ]
     },
+    "/logs": {
+      "routeType": "page",
+      "response": "complete",
+      "compute": "static",
+      "htmlSize": 18583,
+      "experimentalBypassFor": [
+        {
+          "type": "header",
+          "key": "next-action"
+        },
+        {
+          "type": "header",
+          "key": "content-type",
+          "value": "multipart/form-data;.*"
+        }
+      ],
+      "initialRevalidateSeconds": false,
+      "srcRoute": "/logs",
+      "dataRoute": "/logs.rsc",
+      "allowHeader": [
+        "host",
+        "x-matched-path",
+        "x-prerender-revalidate",
+        "x-prerender-revalidate-if-generated",
+        "x-next-revalidated-tags",
+        "x-next-revalidate-tag-token"
+      ]
+    },
     "/monitors": {
       "routeType": "page",
       "response": "complete",
       "compute": "static",
-      "htmlSize": 16249,
+      "htmlSize": 17597,
       "experimentalBypassFor": [
         {
           "type": "header",
@@ -234,7 +290,7 @@
       "routeType": "page",
       "response": "complete",
       "compute": "static",
-      "htmlSize": 21614,
+      "htmlSize": 22962,
       "experimentalBypassFor": [
         {
           "type": "header",

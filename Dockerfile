@@ -18,6 +18,7 @@ COPY apps/worker/package.json apps/worker/
 # The lockfile covers every workspace package, so web's manifest must be present even though
 # --filter keeps its dependencies out of this image.
 COPY apps/web/package.json apps/web/
+COPY packages/log-client/package.json packages/log-client/
 RUN pnpm install --prod --frozen-lockfile --filter "@upm/${APP}..."
 COPY --from=build /repo/packages/db/dist packages/db/dist
 COPY --from=build /repo/packages/db/migrations packages/db/migrations

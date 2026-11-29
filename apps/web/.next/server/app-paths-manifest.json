@@ -1,6 +1,8 @@
 {
+  "/(app)/api-keys/page": "app/(app)/api-keys/page.js",
   "/(app)/channels/page": "app/(app)/channels/page.js",
   "/(app)/incidents/page": "app/(app)/incidents/page.js",
+  "/(app)/logs/page": "app/(app)/logs/page.js",
   "/(app)/monitors/[id]/edit/page": "app/(app)/monitors/[id]/edit/page.js",
   "/(app)/monitors/[id]/page": "app/(app)/monitors/[id]/page.js",
   "/(app)/monitors/new/page": "app/(app)/monitors/new/page.js",

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { Activity, BellRing, ExternalLink, Menu, TriangleAlert, X } from "lucide-react";
+import { Activity, BellRing, ExternalLink, KeyRound, Menu, ScrollText, TriangleAlert, X } from "lucide-react";
 import { api } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 import { Button } from "@/components/ui/button";
@@ -17,7 +17,9 @@ interface Me {
 const NAV = [
   { href: "/monitors", label: "Monitors", Icon: Activity },
   { href: "/incidents", label: "Incidents", Icon: TriangleAlert },
+  { href: "/logs", label: "Logs", Icon: ScrollText },
   { href: "/channels", label: "Channels", Icon: BellRing },
+  { href: "/api-keys", label: "API keys", Icon: KeyRound },
 ] as const;
 
 function Nav({ me, onNavigate }: { me: Me | undefined; onNavigate?: () => void }) {

@@ -7,9 +7,9 @@ globalThis.__BUILD_MANIFEST = {
     "static/chunks/0cz1d0mv5g_q7.js"
   ],
   "lowPriorityFiles": [
-    "static/8NxPrK6QYmcUtBs8hocuP/_buildManifest.js",
-    "static/8NxPrK6QYmcUtBs8hocuP/_ssgManifest.js",
-    "static/8NxPrK6QYmcUtBs8hocuP/_clientMiddlewareManifest.js"
+    "static/D35C-ECvwA8fBdIEoHTFJ/_buildManifest.js",
+    "static/D35C-ECvwA8fBdIEoHTFJ/_ssgManifest.js",
+    "static/D35C-ECvwA8fBdIEoHTFJ/_clientMiddlewareManifest.js"
   ],
   "rootMainFiles": [
     "static/chunks/2qzqbzohy65l1.js",
@@ -53,6 +53,17 @@ globalThis.__BUILD_MANIFEST = {
         32222
       ]
     },
+    "/(app)/api-keys/page": {
+      "otherChunks": [
+        "static/chunks/2qzqbzohy65l1.js",
+        "static/chunks/1x4bc8z7xepul.js",
+        "static/chunks/0nhb1vytdb9ji.js",
+        "static/chunks/1uc7p4vzqa85z.js"
+      ],
+      "runtimeModuleIds": [
+        32222
+      ]
+    },
     "/(app)/channels/page": {
       "otherChunks": [
         "static/chunks/2qzqbzohy65l1.js",
@@ -65,6 +76,17 @@ globalThis.__BUILD_MANIFEST = {
       ]
     },
     "/(app)/incidents/page": {
+      "otherChunks": [
+        "static/chunks/2qzqbzohy65l1.js",
+        "static/chunks/1x4bc8z7xepul.js",
+        "static/chunks/0nhb1vytdb9ji.js",
+        "static/chunks/1uc7p4vzqa85z.js"
+      ],
+      "runtimeModuleIds": [
+        32222
+      ]
+    },
+    "/(app)/logs/page": {
       "otherChunks": [
         "static/chunks/2qzqbzohy65l1.js",
         "static/chunks/1x4bc8z7xepul.js",
