@@ -105,6 +105,7 @@ export const monitors = pgTable(
     keyword: text("keyword"),
     headers: jsonb("headers").$type<Record<string, string>>().notNull().default({}),
     isActive: boolean("is_active").notNull().default(true),
+    isPublic: boolean("is_public").notNull().default(false),
     failureThreshold: integer("failure_threshold").notNull().default(3),
     recoveryThreshold: integer("recovery_threshold").notNull().default(2),
     state: text("state").$type<"up" | "down">().notNull().default("up"),
