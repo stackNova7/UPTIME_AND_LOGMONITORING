@@ -18,6 +18,8 @@ import type { Auth } from "./auth.js";
 import { registerPublicRoutes, registerReadRoutes } from "./read.js";
 import { registerLiveRoutes } from "./live.js";
 import { registerLogIngestRoutes, registerLogReadRoutes } from "./logs.js";
+import { createIngestLimiter } from "./ingest-limit.js";
+import { Redis } from "ioredis";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -60,8 +62,20 @@ function targetProblem(type: "http" | "tcp", url: string): string | null {
   return null;
 }
 
-export function buildApp(db: Db, auth: Auth, opts: { redisUrl?: string } = {}): FastifyInstance {
+export interface AppOptions {
+  redisUrl?: string;
+  /** Log entries an organization may send per minute; 0 turns the limit off. Default 60,000. */
+  logIngestPerMinute?: number;
+}
+
+export function buildApp(db: Db, auth: Auth, opts: AppOptions = {}): FastifyInstance {
   const app = Fastify({ logger: process.env.NODE_ENV !== "test" });
+
+  // One shared connection for commands (rate limit counters, publishing live events). It fails fast
+  // instead of queueing while Redis is down, so ingest never waits on it.
+  const redis = opts.redisUrl ? new Redis(opts.redisUrl, { maxRetriesPerRequest: 1, enableOfflineQueue: false }) : undefined;
+  redis?.on("error", () => {});
+  app.addHook("onClose", async () => redis?.disconnect());
 
   app.get("/health", async () => ({ ok: true }));
 
@@ -87,7 +101,10 @@ export function buildApp(db: Db, auth: Auth, opts: { redisUrl?: string } = {}): 
   });
 
   registerPublicRoutes(app, db);
-  registerLogIngestRoutes(app, db);
+  registerLogIngestRoutes(app, db, {
+    limiter: createIngestLimiter({ perMinute: opts.logIngestPerMinute ?? 60_000, redis }),
+    publish: redis ? (orgId, event) => redis.publish(`live:${orgId}`, JSON.stringify(event)) : undefined,
+  });
 
   // Everything else under /api requires a session and resolves the caller's organization.
   app.register(async (scope) => {
@@ -165,6 +182,11 @@ export function buildApp(db: Db, auth: Auth, opts: { redisUrl?: string } = {}): 
           const problem = targetProblem(type, url);
           if (problem) return reply.status(400).send({ error: problem });
           update.type = type;
+        }
+        // A new target, a shorter interval or a resume should be checked now, not when the old
+        // schedule comes round (up to an hour away). Other edits keep the schedule.
+        if (body.url !== undefined || body.type !== undefined || body.intervalSeconds !== undefined || body.isActive === true) {
+          update.nextRunAt = new Date();
         }
         const [m] = await db
           .update(monitors)

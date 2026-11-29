@@ -45,6 +45,7 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
       setBusy(false);
       if (err instanceof ApiError && err.status === 0) setProblem("We couldn't reach the server. Check your connection and try again.");
       else if (err instanceof ApiError && err.status >= 500) setProblem("Something went wrong on our side. Try again in a moment.");
+      else if (signup && err instanceof ApiError && err.status === 403) setProblem("This server isn't taking new sign-ups. Ask its owner for an account, or sign in if you have one.");
       else if (signup) setProblem("We couldn't create that account. If you already have one, sign in instead.");
       else setProblem("We couldn't sign you in with that email and password. Check both and try again.");
     }

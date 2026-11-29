@@ -139,6 +139,94 @@ d("logs (real Postgres)", () => {
     expect(services).toEqual(["api", "web", "worker"]);
   });
 
+  it("pages through entries that share one timestamp without skipping or repeating any", async () => {
+    const { cookie } = await signUp("same-ts");
+    const { key } = await newKey(cookie);
+    // No timestamps: the whole batch is stored with the same ts.
+    expect((await ingest(key, { service: "s", logs: Array.from({ length: 25 }, (_, i) => ({ message: `same ${i}` })) })).statusCode).toBe(202);
+
+    const seen: string[] = [];
+    let before: string | null = null;
+    for (let i = 0; i < 10; i++) {
+      const qs: string = `limit=10${before ? `&before=${encodeURIComponent(before)}` : ""}`;
+      const page = (await app.inject({ method: "GET", url: `/api/logs?${qs}`, headers: { cookie } })).json();
+      seen.push(...page.entries.map((e: { message: string }) => e.message));
+      before = page.nextBefore;
+      if (!before) break;
+    }
+    expect(seen).toHaveLength(25);
+    expect(new Set(seen).size).toBe(25);
+    expect((await app.inject({ method: "GET", url: "/api/logs?before=not-a-cursor", headers: { cookie } })).statusCode).toBe(400);
+  });
+
+  it("matches words by prefix and keeps websearch syntax", async () => {
+    const { cookie } = await signUp("prefix");
+    const { key } = await newKey(cookie);
+    await ingest(key, {
+      service: "api",
+      logs: [
+        { message: "payment failed: card_declined" },
+        { message: "upstream timeout after 30s" },
+        { message: "refund issued for card_declined order" },
+      ],
+    });
+    const hits = async (q: string) =>
+      (await app.inject({ method: "GET", url: `/api/logs?q=${encodeURIComponent(q)}`, headers: { cookie } })).json().entries.length;
+    expect(await hits("card_decl")).toBe(2);
+    expect(await hits("time")).toBe(1);
+    expect(await hits("card_decl -refund")).toBe(1);
+    expect(await hits('"payment fail"')).toBe(1);
+    expect(await hits("declined or upstream")).toBe(3);
+    expect(await hits("it's")).toBe(0);
+  });
+
+  it("tails new entries after the first page, with filters, and skips what did not match", async () => {
+    const { cookie } = await signUp("tail");
+    const { key } = await newKey(cookie);
+    await ingest(key, { service: "api", logs: [{ message: "before the page" }] });
+    const first = (await app.inject({ method: "GET", url: "/api/logs?level=error", headers: { cookie } })).json();
+    expect(first.entries).toHaveLength(0);
+    expect(first.tailAfter).toMatch(/^\d+$/);
+
+    await ingest(key, {
+      service: "api",
+      logs: [
+        { level: "info", message: "not an error" },
+        { level: "error", message: "late error", timestamp: new Date(Date.now() - 3600_000).toISOString() },
+      ],
+    });
+    const tail = (await app.inject({ method: "GET", url: `/api/logs/tail?level=error&after=${first.tailAfter}`, headers: { cookie } })).json();
+    // Found by arrival order even though its timestamp is an hour old.
+    expect(tail.entries.map((e: { message: string }) => e.message)).toEqual(["late error"]);
+    expect(tail.more).toBe(false);
+    expect(BigInt(tail.after)).toBeGreaterThan(BigInt(first.tailAfter));
+
+    const again = (await app.inject({ method: "GET", url: `/api/logs/tail?level=error&after=${tail.after}`, headers: { cookie } })).json();
+    expect(again.entries).toHaveLength(0);
+    expect(again.after).toBe(tail.after);
+  });
+
+  it("limits entries per organization per minute and says when to retry", async () => {
+    const limited = buildApp(db, createAuth(db, { secret: "test-secret-test-secret-test-secret-1234", baseURL: "http://localhost:3000" }), {
+      logIngestPerMinute: 10,
+    });
+    await limited.ready();
+    try {
+      const { cookie } = await signUp("limit");
+      const { key } = await newKey(cookie);
+      const send = (n: number) =>
+        limited.inject({ method: "POST", url: "/api/logs", headers: { authorization: `Bearer ${key}` }, payload: { service: "s", logs: Array.from({ length: n }, () => ({ message: "x" })) } });
+      expect((await send(8)).statusCode).toBe(202);
+      const refused = await send(5);
+      expect(refused.statusCode).toBe(429);
+      expect(Number(refused.headers["retry-after"])).toBeGreaterThanOrEqual(1);
+      // The refused batch did not use up the budget, so what is left still fits.
+      expect((await send(2)).statusCode).toBe(202);
+    } finally {
+      await limited.close();
+    }
+  });
+
   it("builds a timeline with error counts and the incidents in the window", async () => {
     const { cookie, orgId } = await signUp("timeline");
     const { key } = await newKey(cookie);

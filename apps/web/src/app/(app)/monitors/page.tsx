@@ -32,7 +32,9 @@ function useDelayed(active: boolean, ms = 150) {
   return on;
 }
 
-const GRID = "md:grid md:grid-cols-[168px_minmax(0,1fr)_minmax(220px,300px)_88px_96px_16px] md:items-center md:gap-x-4";
+// Columns switch on by the panel's own width, not the viewport's: next to the sidebar a 768px window leaves
+// the panel far too narrow for them, and the monitor name column collapsed to nothing.
+const GRID = "@3xl:grid @3xl:grid-cols-[168px_minmax(0,1fr)_minmax(220px,300px)_88px_96px_16px] @3xl:items-center @3xl:gap-x-4";
 
 export default function MonitorsPage() {
   const { data, error, loading, refresh } = useApi<{ monitors: OverviewMonitor[] }>("/api/overview", { interval: 30_000, live: true });
@@ -102,7 +104,7 @@ export default function MonitorsPage() {
         </div>
       </div>
 
-      <div className="panel mt-4 overflow-hidden" role="table" aria-label="Monitors" aria-busy={loading}>
+      <div className="@container panel mt-4 overflow-hidden" role="table" aria-label="Monitors" aria-busy={loading}>
         <div role="rowgroup" className={cn("hidden border-b border-[var(--line)] px-4 py-2 text-xs font-medium text-[var(--ink-2)]", GRID)}>
           <div role="row" className="contents">
             <span role="columnheader">Status</span>
@@ -145,7 +147,7 @@ function MonitorRow({ m }: { m: OverviewMonitor }) {
   const view = viewState(m);
   return (
     <div role="row" className={cn("row-link relative border-t border-[var(--line)] px-4 py-3 first:border-t-0", GRID)}>
-      <div role="cell" className="mb-1 md:mb-0">
+      <div role="cell" className="mb-1 @3xl:mb-0">
         <StatusLabel view={view} />
       </div>
       <div role="cell" className="min-w-0">
@@ -162,18 +164,18 @@ function MonitorRow({ m }: { m: OverviewMonitor }) {
           Every {intervalLabel(m.intervalSeconds).toLowerCase()}, checked {relativeTime(m.lastCheckedAt)}
         </div>
       </div>
-      <div role="cell" className="relative z-10 my-2 md:my-0">
+      <div role="cell" className="relative z-10 my-2 @3xl:my-0">
         <PulseTape ticks={m.ticks} />
       </div>
-      <div role="cell" className="num flex justify-between text-sm md:block md:text-right">
-        <span className="text-xs text-[var(--ink-2)] md:hidden">Uptime 24h</span>
+      <div role="cell" className="num flex justify-between text-sm @3xl:block @3xl:text-right">
+        <span className="text-xs text-[var(--ink-2)] @3xl:hidden">Uptime 24h</span>
         {formatPct(m.uptime24h)}
       </div>
-      <div role="cell" className="num flex justify-between text-sm md:block md:text-right">
-        <span className="text-xs text-[var(--ink-2)] md:hidden">Response</span>
+      <div role="cell" className="num flex justify-between text-sm @3xl:block @3xl:text-right">
+        <span className="text-xs text-[var(--ink-2)] @3xl:hidden">Response</span>
         {view === "down" ? <span className="text-[var(--bad-text)]">Failing</span> : formatMs(m.lastResponseMs)}
       </div>
-      <ChevronRight aria-hidden className="hidden size-4 text-[var(--ink-3)] md:block" />
+      <ChevronRight aria-hidden className="hidden size-4 text-[var(--ink-3)] @3xl:block" />
     </div>
   );
 }

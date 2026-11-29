@@ -88,6 +88,8 @@ export function viewState(m: Pick<OverviewMonitor, "isActive" | "state" | "lastC
 export type LogLevel = "debug" | "info" | "warn" | "error" | "fatal";
 
 export interface LogEntry {
+  /** Ingest sequence number, unique per entry. */
+  id: string;
   ts: string;
   service: string;
   level: LogLevel;
@@ -97,7 +99,17 @@ export interface LogEntry {
 
 export interface LogsPage {
   entries: LogEntry[];
+  /** Cursor for the next, older page. */
   nextBefore: string | null;
+  /** On the first page only: where the live tail starts. */
+  tailAfter?: string;
+}
+
+export interface LogTail {
+  entries: LogEntry[];
+  after: string;
+  /** True when there are more new entries than one tail call returns. */
+  more: boolean;
 }
 
 export interface TimelineBucket {

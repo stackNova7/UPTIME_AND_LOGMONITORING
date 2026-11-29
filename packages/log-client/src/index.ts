@@ -107,16 +107,21 @@ export class Logger {
         this.failures = 0;
         continue;
       }
-      if (res.status === 429 || res.status >= 500) return this.backOff(new Error(`log service answered HTTP ${res.status}`));
+      if (res.status === 429 || res.status >= 500) {
+        // A rate limit says when the budget refills; waiting less would only be refused again.
+        const retryAfter = Number(res.headers.get("retry-after"));
+        const minWaitMs = res.status === 429 && retryAfter > 0 ? Math.min(retryAfter, 300) * 1000 : 0;
+        return this.backOff(new Error(`log service answered HTTP ${res.status}`), minWaitMs);
+      }
       // 400 or 401: the same batch would fail forever, so drop it rather than block everything behind it.
       this.buffer.splice(0, batch.length);
       this.report(new Error(`log service rejected ${batch.length} entries with HTTP ${res.status}; dropped them`));
     }
   }
 
-  private backOff(error: Error): void {
+  private backOff(error: Error, minWaitMs = 0): void {
     this.failures += 1;
-    this.nextAttemptAt = Date.now() + Math.min(30_000, 1000 * 2 ** (this.failures - 1));
+    this.nextAttemptAt = Date.now() + Math.max(minWaitMs, Math.min(30_000, 1000 * 2 ** (this.failures - 1)));
     this.report(error);
   }
 

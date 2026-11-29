@@ -197,67 +197,71 @@ export default function MonitorDetailPage() {
         <p className="mt-2 text-xs text-[var(--ink-3)]">Percentiles use successful checks only. Failed checks are marked along the bottom.</p>
       </section>
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <section className="panel overflow-hidden" aria-labelledby="inc-title">
-          <h2 id="inc-title" className="px-4 pt-4 pb-2 text-base">Incidents</h2>
-          {!incidents.data ? (
-            <div className="skeleton m-4 h-16" aria-hidden />
-          ) : incidents.data.length === 0 ? (
-            <EmptyState title="No incidents" body="This monitor hasn't had a confirmed outage." />
-          ) : (
-            <ul>
-              {incidents.data.map((i) => (
-                <li key={i.id} className="flex flex-wrap items-baseline justify-between gap-x-4 border-t border-[var(--line)] px-4 py-3">
-                  <div>
-                    <span className={cn("text-sm font-medium", i.resolvedAt ? "text-[var(--ink-2)]" : "text-[var(--bad-text)]")}>
-                      {i.resolvedAt ? "Resolved" : "Open"}
-                    </span>
-                    <span className="ml-2 text-sm">{describeCheckError(i.cause) || "Unknown cause"}</span>
-                  </div>
-                  <div className="num text-sm text-[var(--ink-2)]">
-                    {formatDateTime(i.startedAt)}, {formatDuration((i.resolvedAt ? new Date(i.resolvedAt).getTime() : Date.now()) - new Date(i.startedAt).getTime())}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-
-        <section className="panel overflow-hidden" aria-labelledby="chk-title">
-          <h2 id="chk-title" className="px-4 pt-4 pb-2 text-base">Recent checks</h2>
-          {!results.data ? (
-            <div className="skeleton m-4 h-16" aria-hidden />
-          ) : results.data.length === 0 ? (
-            <EmptyState title="No checks yet" body="The first check runs within a few seconds of creating the monitor." />
-          ) : (
-            <div className="max-h-96 overflow-auto">
-              <table className="w-full text-sm">
-                <thead className="sticky top-0 bg-[var(--surface)] text-left text-xs text-[var(--ink-2)]">
-                  <tr>
-                    <th className="px-4 py-2 font-medium">When</th>
-                    <th className="px-4 py-2 font-medium">Result</th>
-                    <th className="px-4 py-2 text-right font-medium">Response</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {results.data.map((r) => (
-                    <tr key={r.checkedAt} className="border-t border-[var(--line)]">
-                      <td className="num px-4 py-2 text-[var(--ink-2)]">{relativeTime(r.checkedAt)}</td>
-                      <td className="px-4 py-2">
-                        {r.status === "up" ? (
-                          <span className="text-[var(--good-text)]">Up{r.statusCode ? `, ${r.statusCode}` : ""}</span>
-                        ) : (
-                          <span className="text-[var(--bad-text)]">Down, {describeCheckError(r.error)}</span>
-                        )}
-                      </td>
-                      <td className="num px-4 py-2 text-right">{formatMs(r.responseTimeMs)}</td>
+      {/* Side by side only when the content area itself is wide; next to the sidebar a 1024px window
+          left each panel about 370px, which wrapped every check result over three lines. */}
+      <div className="@container mt-4">
+        <div className="grid gap-4 @4xl:grid-cols-2">
+          <section className="panel overflow-hidden" aria-labelledby="inc-title">
+            <h2 id="inc-title" className="px-4 pt-4 pb-2 text-base">Incidents</h2>
+            {!incidents.data ? (
+              <div className="skeleton m-4 h-16" aria-hidden />
+            ) : incidents.data.length === 0 ? (
+              <EmptyState title="No incidents" body="This monitor hasn't had a confirmed outage." />
+            ) : (
+              <ul>
+                {incidents.data.map((i) => (
+                  <li key={i.id} className="flex flex-wrap items-baseline justify-between gap-x-4 border-t border-[var(--line)] px-4 py-3">
+                    <div>
+                      <span className={cn("text-sm font-medium", i.resolvedAt ? "text-[var(--ink-2)]" : "text-[var(--bad-text)]")}>
+                        {i.resolvedAt ? "Resolved" : "Open"}
+                      </span>
+                      <span className="ml-2 text-sm">{describeCheckError(i.cause) || "Unknown cause"}</span>
+                    </div>
+                    <div className="num text-sm text-[var(--ink-2)]">
+                      {formatDateTime(i.startedAt)}, {formatDuration((i.resolvedAt ? new Date(i.resolvedAt).getTime() : Date.now()) - new Date(i.startedAt).getTime())}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+  
+          <section className="panel overflow-hidden" aria-labelledby="chk-title">
+            <h2 id="chk-title" className="px-4 pt-4 pb-2 text-base">Recent checks</h2>
+            {!results.data ? (
+              <div className="skeleton m-4 h-16" aria-hidden />
+            ) : results.data.length === 0 ? (
+              <EmptyState title="No checks yet" body="The first check runs within a few seconds of creating the monitor." />
+            ) : (
+              <div className="max-h-96 overflow-auto">
+                <table className="w-full text-sm">
+                  <thead className="sticky top-0 bg-[var(--surface)] text-left text-xs text-[var(--ink-2)]">
+                    <tr>
+                      <th className="px-4 py-2 font-medium">When</th>
+                      <th className="px-4 py-2 font-medium">Result</th>
+                      <th className="px-4 py-2 text-right font-medium">Response</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
+                  </thead>
+                  <tbody>
+                    {results.data.map((r) => (
+                      <tr key={r.checkedAt} className="border-t border-[var(--line)]">
+                        <td className="num px-4 py-2 whitespace-nowrap text-[var(--ink-2)]">{relativeTime(r.checkedAt)}</td>
+                        <td className="px-4 py-2">
+                          {r.status === "up" ? (
+                            <span className="text-[var(--good-text)]">Up{r.statusCode ? `, ${r.statusCode}` : ""}</span>
+                          ) : (
+                            <span className="text-[var(--bad-text)]">Down, {describeCheckError(r.error)}</span>
+                          )}
+                        </td>
+                        <td className="num px-4 py-2 text-right">{formatMs(r.responseTimeMs)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
       </div>
     </>
   );

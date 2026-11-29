@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import { APIError } from "better-auth/api";
 import { accounts, memberships, organizations, sessions, users, verifications, type Db } from "@upm/db";
 
 export interface AuthConfig {
@@ -8,7 +9,15 @@ export interface AuthConfig {
   baseURL: string;
   /** Extra browser origins allowed to call the auth endpoints (the web app origin). */
   trustedOrigins?: string[];
+  /**
+   * Whether anyone may create an account. When false, only the very first account can be
+   * created, so a fresh deployment can still be claimed by its owner and is then closed to
+   * strangers. Default true.
+   */
+  allowSignUp?: boolean;
 }
+
+export const SIGNUPS_CLOSED = "Sign-ups are closed on this server. Ask its owner for an account.";
 
 function slugFor(email: string): string {
   const base = (email.split("@")[0] ?? "org").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -29,6 +38,11 @@ export function createAuth(db: Db, config: AuthConfig) {
     databaseHooks: {
       user: {
         create: {
+          before: async () => {
+            if (config.allowSignUp ?? true) return;
+            const [existing] = await db.select({ id: users.id }).from(users).limit(1);
+            if (existing) throw new APIError("FORBIDDEN", { message: SIGNUPS_CLOSED });
+          },
           after: async (user) => {
             await db.transaction(async (tx) => {
               const [org] = await tx

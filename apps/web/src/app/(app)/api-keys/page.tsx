@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { Check, Copy, KeyRound, Loader2, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -21,6 +21,8 @@ import { formatDateTime, relativeTime } from "@/lib/format";
 import { useApi } from "@/lib/use-api";
 import { useForm } from "@/lib/use-form";
 import type { ApiKey, CreatedApiKey } from "@/lib/types";
+
+const noSubscribe = () => () => {};
 
 export default function ApiKeysPage() {
   const keys = useApi<ApiKey[]>("/api/api-keys");
@@ -70,7 +72,9 @@ export default function ApiKeysPage() {
     }
   }
 
-  const origin = typeof window === "undefined" ? "https://your-host" : window.location.origin;
+  // The server has no origin to show, so it renders a placeholder; reading `window` during render
+  // would make the hydrated HTML differ from the server's. This swaps in the real origin after hydration.
+  const origin = useSyncExternalStore(noSubscribe, () => window.location.origin, () => "https://your-host");
   const sampleKey = created?.key ?? "YOUR_API_KEY";
 
   return (

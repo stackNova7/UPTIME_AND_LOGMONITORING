@@ -1,4 +1,6 @@
+import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   index,
   integer,
@@ -228,4 +230,6 @@ export const logEntries = pgTable("log_entries", {
   level: text("level").$type<"debug" | "info" | "warn" | "error" | "fatal">().notNull(),
   message: text("message").notNull(),
   attrs: jsonb("attrs").$type<Record<string, unknown>>().notNull().default({}),
+  /** Ingest order from a sequence default (migration 0008); never set it on insert. */
+  seq: bigint("seq", { mode: "bigint" }).notNull().default(sql`nextval('log_entries_seq_seq')`),
 });
