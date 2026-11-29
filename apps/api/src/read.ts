@@ -3,7 +3,7 @@ import { and, desc, eq, incidents, inArray, monitors, organizations, sql, type D
 
 /**
  * Read-side queries for the dashboard and status page. Most run over check_results; 7 and 30 day
- * series read the TimescaleDB continuous aggregate when it exists (see hasRollup).
+ * series read the TimescaleDB continuous aggregate when it exists (see hasRelation).
  */
 
 export const WINDOWS = {
@@ -168,7 +168,7 @@ export function registerReadRoutes(scope: FastifyInstance, db: Db): void {
              approx_percentile(0.99, rollup(latency)) AS p99
       FROM check_stats_15m WHERE monitor_id = ${id} AND bucket >= ${since}
       GROUP BY 1 ORDER BY 1`);
-    const useRollup = window !== "24h" && (await hasRollup(db));
+    const useRollup = window !== "24h" && (await hasRelation(db, "check_stats_15m"));
     const { rows } = await (useRollup ? fromRollup().catch(() => fromRaw()) : fromRaw());
     return {
       window,
@@ -185,21 +185,28 @@ export function registerReadRoutes(scope: FastifyInstance, db: Db): void {
   });
 }
 
-let rollupProbe: Promise<boolean> | undefined;
-/** True once check_stats_15m exists. A positive answer is cached; a negative one is rechecked after a minute. */
-function hasRollup(db: Db): Promise<boolean> {
-  rollupProbe ??= db
-    .execute<{ ok: boolean }>(sql`SELECT to_regclass('check_stats_15m') IS NOT NULL AS ok`)
-    .then((r) => {
-      const ok = Boolean(r.rows[0]?.ok);
-      if (!ok) setTimeout(() => (rollupProbe = undefined), 60_000).unref();
-      return ok;
-    })
-    .catch(() => {
-      rollupProbe = undefined;
-      return false;
-    });
-  return rollupProbe;
+const relationProbes = new Map<string, Promise<boolean>>();
+/**
+ * True once the named table or view exists (the TimescaleDB rollups are created only when the
+ * extension is there). A positive answer is cached; a negative one is rechecked after a minute.
+ */
+export function hasRelation(db: Db, name: "check_stats_15m" | "log_counts_15m"): Promise<boolean> {
+  let probe = relationProbes.get(name);
+  if (!probe) {
+    probe = db
+      .execute<{ ok: boolean }>(sql`SELECT to_regclass(${name}) IS NOT NULL AS ok`)
+      .then((r) => {
+        const ok = Boolean(r.rows[0]?.ok);
+        if (!ok) setTimeout(() => relationProbes.delete(name), 60_000).unref();
+        return ok;
+      })
+      .catch(() => {
+        relationProbes.delete(name);
+        return false;
+      });
+    relationProbes.set(name, probe);
+  }
+  return probe;
 }
 
 /** Public status page data. No authentication; exposes names and state only, never URLs. */
