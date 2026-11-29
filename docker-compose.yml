@@ -30,12 +30,22 @@ services:
       DATABASE_URL: postgres://upm:${POSTGRES_PASSWORD:-upm}@postgres:5432/upm
       REDIS_URL: redis://redis:6379
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET in .env}
-      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:3000}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:3001}
       PORT: 3000
+      # Browsers reach the API through the web origin, so that is the trusted origin.
+      TRUSTED_ORIGINS: ${TRUSTED_ORIGINS:-http://localhost:3001}
     ports: ["3000:3000"]
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
+    restart: unless-stopped
+
+  web:
+    build: { context: ., dockerfile: Dockerfile.web, args: { API_URL: "http://api:3000" } }
+    environment:
+      PORT: 3001
+    ports: ["3001:3001"]
+    depends_on: [api]
     restart: unless-stopped
 
   worker:
