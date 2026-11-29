@@ -50,6 +50,15 @@ const idParams = {
   properties: { id: { type: "string", format: "uuid" } },
 } as const;
 
+/** Why a type/url pair is invalid, or null when it is fine. Shared by create and update. */
+function targetProblem(type: "http" | "tcp", url: string): string | null {
+  if ((type === "tcp") !== url.startsWith("tcp://")) {
+    return "tcp monitors need a tcp://host:port url, http monitors an http(s):// url";
+  }
+  if (type === "tcp" && !/^tcp:\/\/[^/:]+:\d{1,5}$/.test(url)) return "tcp url must look like tcp://host:port";
+  return null;
+}
+
 export function buildApp(db: Db, auth: Auth, opts: { redisUrl?: string } = {}): FastifyInstance {
   const app = Fastify({ logger: process.env.NODE_ENV !== "test" });
 
@@ -114,13 +123,9 @@ export function buildApp(db: Db, auth: Auth, opts: { redisUrl?: string } = {}): 
       { schema: { body: { ...monitorBody, required: ["name", "url"] } } },
       async (req, reply) => {
         const body = req.body as Partial<typeof monitors.$inferInsert> & { name: string; url: string };
-        const type = body.type ?? (body.url.startsWith("tcp://") ? "tcp" : "http");
-        if ((type === "tcp") !== body.url.startsWith("tcp://")) {
-          return reply.status(400).send({ error: "tcp monitors need a tcp://host:port url, http monitors an http(s):// url" });
-        }
-        if (type === "tcp" && !/^tcp:\/\/[^/:]+:\d{1,5}$/.test(body.url)) {
-          return reply.status(400).send({ error: "tcp url must look like tcp://host:port" });
-        }
+        const type: "http" | "tcp" = body.type ?? (body.url.startsWith("tcp://") ? "tcp" : "http");
+        const problem = targetProblem(type, body.url);
+        if (problem) return reply.status(400).send({ error: problem });
         const [created] = await db
           .insert(monitors)
           .values({ ...body, type, organizationId: req.orgId, nextRunAt: new Date() })
@@ -145,9 +150,22 @@ export function buildApp(db: Db, auth: Auth, opts: { redisUrl?: string } = {}): 
         const { id } = req.params as { id: string };
         const body = req.body as Partial<typeof monitors.$inferInsert>;
         if (Object.keys(body).length === 0) return reply.status(400).send({ error: "empty update" });
+        const update: Partial<typeof monitors.$inferInsert> = { ...body };
+        if (body.url !== undefined || body.type !== undefined) {
+          const [current] = await db
+            .select({ type: monitors.type, url: monitors.url })
+            .from(monitors)
+            .where(and(eq(monitors.id, id), eq(monitors.organizationId, req.orgId)));
+          if (!current) return reply.status(404).send({ error: "not found" });
+          const url = body.url ?? current.url;
+          const type: "http" | "tcp" = body.type ?? (body.url !== undefined ? (url.startsWith("tcp://") ? "tcp" : "http") : current.type);
+          const problem = targetProblem(type, url);
+          if (problem) return reply.status(400).send({ error: problem });
+          update.type = type;
+        }
         const [m] = await db
           .update(monitors)
-          .set(body)
+          .set(update)
           .where(and(eq(monitors.id, id), eq(monitors.organizationId, req.orgId)))
           .returning();
         return m ?? reply.status(404).send({ error: "not found" });

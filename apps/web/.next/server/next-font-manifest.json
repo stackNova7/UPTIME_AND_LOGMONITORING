@@ -2,6 +2,7 @@
   "app": {
     "[project]/apps/web/src/app/(app)/channels/page": [],
     "[project]/apps/web/src/app/(app)/incidents/page": [],
+    "[project]/apps/web/src/app/(app)/monitors/[id]/edit/page": [],
     "[project]/apps/web/src/app/(app)/monitors/[id]/page": [],
     "[project]/apps/web/src/app/(app)/monitors/new/page": [],
     "[project]/apps/web/src/app/(app)/monitors/page": [],

@@ -37,6 +37,14 @@
       "namedRegex": "^/monitors/(?<nxtPid>[^/]+?)(?:/)?$"
     },
     {
+      "page": "/monitors/[id]/edit",
+      "regex": "^/monitors/([^/]+?)/edit(?:/)?$",
+      "routeKeys": {
+        "nxtPid": "nxtPid"
+      },
+      "namedRegex": "^/monitors/(?<nxtPid>[^/]+?)/edit(?:/)?$"
+    },
+    {
       "page": "/status/[slug]",
       "regex": "^/status/([^/]+?)(?:/)?$",
       "routeKeys": {
