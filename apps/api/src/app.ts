@@ -1,0 +1,156 @@
+import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
+import { fromNodeHeaders } from "better-auth/node";
+import { and, checkResults, desc, eq, memberships, monitors, type Db } from "@upm/db";
+import type { Auth } from "./auth.js";
+
+declare module "fastify" {
+  interface FastifyRequest {
+    orgId: string;
+    userId: string;
+  }
+}
+
+const monitorBody = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    name: { type: "string", minLength: 1, maxLength: 200 },
+    url: { type: "string", format: "uri", pattern: "^https?://" },
+    intervalSeconds: { type: "integer", minimum: 30, maximum: 3600 },
+    timeoutMs: { type: "integer", minimum: 1000, maximum: 60000 },
+    expectedStatus: { type: "integer", minimum: 100, maximum: 599 },
+    keyword: { type: ["string", "null"], maxLength: 500 },
+    headers: { type: "object", additionalProperties: { type: "string" } },
+    isActive: { type: "boolean" },
+    failureThreshold: { type: "integer", minimum: 1, maximum: 20 },
+    recoveryThreshold: { type: "integer", minimum: 1, maximum: 20 },
+  },
+} as const;
+
+const idParams = {
+  type: "object",
+  required: ["id"],
+  properties: { id: { type: "string", format: "uuid" } },
+} as const;
+
+export function buildApp(db: Db, auth: Auth): FastifyInstance {
+  const app = Fastify({ logger: process.env.NODE_ENV !== "test" });
+
+  app.get("/health", async () => ({ ok: true }));
+
+  // Better Auth owns everything under /api/auth/*.
+  app.route({
+    method: ["GET", "POST"],
+    url: "/api/auth/*",
+    handler: async (req, reply) => {
+      const url = new URL(req.url, `http://${req.headers.host ?? "localhost"}`);
+      const headers = fromNodeHeaders(req.headers);
+      const hasBody = req.method !== "GET" && req.body !== undefined;
+      const response = await auth.handler(
+        new Request(url, { method: req.method, headers, body: hasBody ? JSON.stringify(req.body) : undefined }),
+      );
+      reply.status(response.status);
+      response.headers.forEach((value, key) => {
+        if (key.toLowerCase() !== "set-cookie") reply.header(key, value);
+      });
+      const cookies = response.headers.getSetCookie();
+      if (cookies.length) reply.header("set-cookie", cookies);
+      return reply.send(response.body ? await response.text() : null);
+    },
+  });
+
+  // Everything under /api/monitors requires a session and resolves the caller's organization.
+  app.register(async (scope) => {
+    scope.addHook("preHandler", async (req: FastifyRequest, reply) => {
+      const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) });
+      if (!session) return reply.status(401).send({ error: "unauthorized" });
+      const [m] = await db
+        .select({ organizationId: memberships.organizationId })
+        .from(memberships)
+        .where(eq(memberships.userId, session.user.id))
+        .limit(1);
+      if (!m) return reply.status(403).send({ error: "no organization" });
+      req.userId = session.user.id;
+      req.orgId = m.organizationId;
+    });
+
+    scope.get("/api/monitors", async (req) =>
+      db.select().from(monitors).where(eq(monitors.organizationId, req.orgId)).orderBy(desc(monitors.createdAt)),
+    );
+
+    scope.post(
+      "/api/monitors",
+      { schema: { body: { ...monitorBody, required: ["name", "url"] } } },
+      async (req, reply) => {
+        const body = req.body as Partial<typeof monitors.$inferInsert> & { name: string; url: string };
+        const [created] = await db
+          .insert(monitors)
+          .values({ ...body, organizationId: req.orgId, nextRunAt: new Date() })
+          .returning();
+        return reply.status(201).send(created);
+      },
+    );
+
+    scope.get("/api/monitors/:id", { schema: { params: idParams } }, async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const [m] = await db
+        .select()
+        .from(monitors)
+        .where(and(eq(monitors.id, id), eq(monitors.organizationId, req.orgId)));
+      return m ?? reply.status(404).send({ error: "not found" });
+    });
+
+    scope.patch(
+      "/api/monitors/:id",
+      { schema: { params: idParams, body: monitorBody } },
+      async (req, reply) => {
+        const { id } = req.params as { id: string };
+        const body = req.body as Partial<typeof monitors.$inferInsert>;
+        if (Object.keys(body).length === 0) return reply.status(400).send({ error: "empty update" });
+        const [m] = await db
+          .update(monitors)
+          .set(body)
+          .where(and(eq(monitors.id, id), eq(monitors.organizationId, req.orgId)))
+          .returning();
+        return m ?? reply.status(404).send({ error: "not found" });
+      },
+    );
+
+    scope.delete("/api/monitors/:id", { schema: { params: idParams } }, async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const deleted = await db
+        .delete(monitors)
+        .where(and(eq(monitors.id, id), eq(monitors.organizationId, req.orgId)))
+        .returning({ id: monitors.id });
+      return deleted.length ? reply.status(204).send() : reply.status(404).send({ error: "not found" });
+    });
+
+    scope.get(
+      "/api/monitors/:id/results",
+      {
+        schema: {
+          params: idParams,
+          querystring: { type: "object", properties: { limit: { type: "integer", minimum: 1, maximum: 1000, default: 100 } } },
+        },
+      },
+      async (req, reply) => {
+        const { id } = req.params as { id: string };
+        const { limit } = req.query as { limit: number };
+        // Ownership check first: results are only visible through a monitor the caller's org owns.
+        const [m] = await db
+          .select({ id: monitors.id })
+          .from(monitors)
+          .where(and(eq(monitors.id, id), eq(monitors.organizationId, req.orgId)));
+        if (!m) return reply.status(404).send({ error: "not found" });
+        return db
+          .select()
+          .from(checkResults)
+          .where(eq(checkResults.monitorId, id))
+          .orderBy(desc(checkResults.checkedAt))
+          .limit(limit);
+      },
+    );
+  });
+
+  return app;
+}
