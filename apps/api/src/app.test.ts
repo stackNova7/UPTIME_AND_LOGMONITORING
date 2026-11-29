@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { checkResults, createDb, runMigrations } from "@upm/db";
+import { checkResults, createDb, incidents, runMigrations } from "@upm/db";
 import { createAuth } from "./auth.js";
 import { buildApp } from "./app.js";
 
@@ -95,6 +95,40 @@ d("API (real Postgres)", () => {
     expect((await post({ name: "x", type: "http", url: "tcp://a.com:1" })).statusCode).toBe(400);
     expect((await post({ name: "x", type: "tcp", url: "https://a.com" })).statusCode).toBe(400);
     expect((await post({ name: "x", url: "tcp://no-port" })).statusCode).toBe(400);
+  });
+
+  it("manages notification channels and validates their config", async () => {
+    const cookie = await signUp(`ch-${Date.now()}@example.com`);
+    const post = (payload: object) => app.inject({ method: "POST", url: "/api/channels", headers: { cookie }, payload });
+    const slack = await post({ type: "slack", name: "ops", config: { url: "https://hooks.slack.com/services/x" } });
+    expect(slack.statusCode).toBe(201);
+    expect((await post({ type: "email", name: "me", config: { to: "me@example.com" } })).statusCode).toBe(201);
+    expect((await post({ type: "slack", name: "x", config: { url: "http://insecure.example.com" } })).statusCode).toBe(400);
+    expect((await post({ type: "webhook", name: "x", config: { url: "not a url" } })).statusCode).toBe(400);
+    expect((await post({ type: "email", name: "x", config: { to: "nope" } })).statusCode).toBe(400);
+    expect((await app.inject({ method: "GET", url: "/api/channels", headers: { cookie } })).json()).toHaveLength(2);
+
+    const other = await signUp(`ch2-${Date.now()}@example.com`);
+    expect((await app.inject({ method: "DELETE", url: `/api/channels/${slack.json().id}`, headers: { cookie: other } })).statusCode).toBe(404);
+    expect((await app.inject({ method: "DELETE", url: `/api/channels/${slack.json().id}`, headers: { cookie } })).statusCode).toBe(204);
+  });
+
+  it("lists and acknowledges incidents, scoped to the organization", async () => {
+    const a = await signUp(`inc-a-${Date.now()}@example.com`);
+    const b = await signUp(`inc-b-${Date.now()}@example.com`);
+    const m = (
+      await app.inject({ method: "POST", url: "/api/monitors", headers: { cookie: a }, payload: { name: "s", url: "https://example.com" } })
+    ).json();
+    const [inc] = await db.insert(incidents).values({ monitorId: m.id, startedAt: new Date(), cause: "timeout" }).returning();
+
+    const open = await app.inject({ method: "GET", url: "/api/incidents?open=true", headers: { cookie: a } });
+    expect(open.json()).toHaveLength(1);
+    expect((await app.inject({ method: "GET", url: "/api/incidents", headers: { cookie: b } })).json()).toEqual([]);
+
+    expect((await app.inject({ method: "POST", url: `/api/incidents/${inc!.id}/acknowledge`, headers: { cookie: b } })).statusCode).toBe(404);
+    const ack = await app.inject({ method: "POST", url: `/api/incidents/${inc!.id}/acknowledge`, headers: { cookie: a } });
+    expect(ack.statusCode).toBe(200);
+    expect(ack.json().acknowledgedBy).toBeTruthy();
   });
 
   it("isolates organizations from each other", async () => {

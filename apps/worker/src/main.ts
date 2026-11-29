@@ -1,6 +1,7 @@
 import { Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
 import { createDb, runMigrations } from "@upm/db";
+import { createSender, dispatchPending } from "./notify.js";
 import { processCheck } from "./processor.js";
 import { schedulerTick } from "./scheduler.js";
 
@@ -36,6 +37,7 @@ const queue = new Queue(QUEUE, {
 const deadQueue = new Queue(DEAD_QUEUE, { connection });
 
 let timer: NodeJS.Timeout | undefined;
+let dispatchTimer: NodeJS.Timeout | undefined;
 let worker: Worker | undefined;
 
 if (role === "all" || role === "scheduler") {
@@ -52,6 +54,23 @@ if (role === "all" || role === "scheduler") {
       running = false;
     }
   }, tickMs);
+}
+
+if (role === "all" || role === "scheduler") {
+  const send = createSender();
+  let dispatching = false;
+  dispatchTimer = setInterval(async () => {
+    if (dispatching) return;
+    dispatching = true;
+    try {
+      const s = await dispatchPending(db, send);
+      if (s.sent || s.retrying || s.failed) console.log(`notifications: ${JSON.stringify(s)}`);
+    } catch (err) {
+      console.error("notification dispatch failed", err);
+    } finally {
+      dispatching = false;
+    }
+  }, 2000);
 }
 
 if (role === "all" || role === "worker") {
@@ -75,6 +94,7 @@ console.log(`worker started (role=${role}, concurrency=${concurrency})`);
 
 async function shutdown() {
   if (timer) clearInterval(timer);
+  if (dispatchTimer) clearInterval(dispatchTimer);
   await worker?.close();
   await queue.close();
   await deadQueue.close();

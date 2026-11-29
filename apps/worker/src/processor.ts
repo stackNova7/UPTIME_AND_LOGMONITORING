@@ -1,4 +1,5 @@
 import { checkResults, eq, monitors, type Db } from "@upm/db";
+import { recordOutcome, type IncidentOptions } from "./incidents.js";
 import { performHttpCheck, performTcpCheck, type CheckOutcome } from "./check.js";
 
 export type Checker = (m: typeof monitors.$inferSelect) => Promise<CheckOutcome>;
@@ -25,12 +26,17 @@ const defaultChecker: Checker = (m) =>
  * Safe to run twice for the same slot (retry, or a stalled job re-run after a crash): the second
  * insert hits the (monitor_id, checked_at) unique index and is dropped.
  */
-export async function processCheck(db: Db, job: CheckJobData, checker: Checker = defaultChecker): Promise<boolean> {
+export async function processCheck(
+  db: Db,
+  job: CheckJobData,
+  checker: Checker = defaultChecker,
+  incidentOpts: IncidentOptions = {},
+): Promise<boolean> {
   const [monitor] = await db.select().from(monitors).where(eq(monitors.id, job.monitorId));
   if (!monitor || !monitor.isActive) return false;
 
   const outcome = await checker(monitor);
-  await db
+  const inserted = await db
     .insert(checkResults)
     .values({
       monitorId: job.monitorId,
@@ -40,6 +46,13 @@ export async function processCheck(db: Db, job: CheckJobData, checker: Checker =
       statusCode: outcome.statusCode,
       error: outcome.error,
     })
-    .onConflictDoNothing();
+    .onConflictDoNothing()
+    .returning({ monitorId: checkResults.monitorId });
+
+  // Only a newly stored result feeds the incident state machine, so a re-run of the same slot
+  // (retry or crash recovery) cannot count one failure twice.
+  if (inserted.length) {
+    await recordOutcome(db, job.monitorId, outcome, new Date(job.scheduledFor), incidentOpts);
+  }
   return true;
 }
