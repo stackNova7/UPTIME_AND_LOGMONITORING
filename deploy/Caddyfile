@@ -1,0 +1,8 @@
+{$DOMAIN} {
+	encode zstd gzip
+	# The web container proxies /api/* to the API, including the SSE stream.
+	# flush_interval -1 stops Caddy buffering Server-Sent Events.
+	reverse_proxy web:3001 {
+		flush_interval -1
+	}
+}
