@@ -1,0 +1,3 @@
+module.exports=[45694,a=>{"use strict";var b=a.i(54603),c=a.i(12408);a.s(["default",0,function({children:a}){return(0,b.jsx)(c.AppShell,{children:a})}])},23817,function(a){a.n(a.i(45694))},11586,a=>{"use strict";let b=(0,a.i(55673).registerClientReference)(function(){throw Error("Attempted to call AppShell() from the server but AppShell is on the client. It's not possible to invoke a client function from the server, it can only be rendered as a Component or passed to props of a Client Component.")},"[project]/apps/web/src/components/app-shell.tsx","AppShell");a.s(["AppShell",0,b])},12408,a=>{"use strict";var b=a.i(11586);a.n(b)}];
+
+//# sourceMappingURL=apps_web_src_0qw_glvwzpjav._.js.map

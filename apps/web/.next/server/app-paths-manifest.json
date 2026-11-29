@@ -1,0 +1,17 @@
+{
+  "/(app)/api-keys/page": "app/(app)/api-keys/page.js",
+  "/(app)/channels/page": "app/(app)/channels/page.js",
+  "/(app)/incidents/page": "app/(app)/incidents/page.js",
+  "/(app)/logs/page": "app/(app)/logs/page.js",
+  "/(app)/monitors/[id]/edit/page": "app/(app)/monitors/[id]/edit/page.js",
+  "/(app)/monitors/[id]/page": "app/(app)/monitors/[id]/page.js",
+  "/(app)/monitors/new/page": "app/(app)/monitors/new/page.js",
+  "/(app)/monitors/page": "app/(app)/monitors/page.js",
+  "/(auth)/login/page": "app/(auth)/login/page.js",
+  "/(auth)/signup/page": "app/(auth)/signup/page.js",
+  "/_global-error/page": "app/_global-error/page.js",
+  "/_not-found/page": "app/_not-found/page.js",
+  "/icon.svg/route": "app/icon.svg/route.js",
+  "/page": "app/page.js",
+  "/status/[slug]/page": "app/status/[slug]/page.js"
+}
