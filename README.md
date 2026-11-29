@@ -40,6 +40,26 @@ The decisions worth knowing about:
 - **Percentiles come from successful checks only**, because a timed-out check has no meaningful latency. For 7 and 30 day charts a Timescale continuous aggregate stores mergeable uddsketches (about 1% error); without TimescaleDB and its Toolkit the API falls back to exact queries on raw rows.
 - **Live updates use Server-Sent Events**, not WebSocket. The data only flows one way, and SSE works with the cookie session and the Next proxy as is. The dashboard refetches on each event and keeps polling as a fallback.
 
+## Load test
+
+`pnpm --filter @upm/worker load-test` (see the header of `apps/worker/scripts/load-test.ts`) starts a local HTTP target that answers after 50 ms, creates N monitors pointing at it, runs real worker processes for 90 seconds, and reports throughput, scheduling lag, completeness and worker CPU. Lag is measured per check as the time the target received the request minus the scheduled slot.
+
+Measured on a 2 vCPU / 8 GB sandbox that also ran Postgres 16 (plain, no TimescaleDB), Redis, the target and the load generator, so treat these as a floor, not a capacity claim:
+
+| Monitors (30 s interval) | Workers x concurrency | Offered | Sustained | Lag p50 / p95 / max | Worker CPU |
+|---|---|---|---|---|---|
+| 2,000 | 1 x 50 | 67 checks/s | 67 checks/s | 0.53 / 0.97 / 1.5 s | 13 s over 93 s |
+| 6,000 | 1 x 100 | 200 checks/s | 200 checks/s | 1.31 / 1.65 / 1.8 s | 27 s over 93 s |
+| 6,000 | 3 x 100 | 200 checks/s | 202 checks/s | 0.56 / 0.85 / 2.3 s | 14 to 16 s per worker |
+
+Every monitor was checked in every run, and the stored count matched the expected count, so nothing was dropped or scheduled twice, including with three schedulers running at once.
+
+What the numbers say:
+
+- The lag floor is the scheduler tick. A check becomes due at a random moment and is picked up on the next 1 second tick, so about 0.5 s of p50 lag is by design. Lower `SCHEDULER_TICK_MS` to trade database polling for less lag.
+- One scheduler tops out around 200 enqueues per second (a batch of 200 per tick). The 200 checks/s single-worker run sits right on that ceiling, which is why its lag climbed to 1.3 s. Three schedulers brought it back to 0.56 s, so the limit moves with the number of workers or the batch size, not with the database.
+- Not measured: Timescale-specific write behaviour, a remote Postgres, real internet latency, or anything past 6,000 monitors.
+
 ## Run it
 
 ```bash
@@ -118,4 +138,4 @@ All `/api` routes except auth, the health check and the public status page need 
 
 Done: the check engine, incidents and alerts, the dashboard, live updates, rollups, CI with image builds.
 
-Not done yet: log ingestion and search (the "log monitoring" half of the plan), a load test with published numbers, and a deployed instance. `docker compose up` has been built in CI but not yet run end to end, and tests use service containers rather than Testcontainers.
+Not done yet: log ingestion and search (the "log monitoring" half of the plan) and a deployed instance. `docker compose up` has been built in CI but not yet run end to end, and tests use service containers rather than Testcontainers.
