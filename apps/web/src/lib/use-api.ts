@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "./api";
+import { subscribeLive } from "./live";
 
 export interface UseApi<T> {
   data: T | undefined;
@@ -14,10 +15,11 @@ export interface UseApi<T> {
 }
 
 /**
- * GET with optional polling. Keeps the previous data while refetching so charts and tables hold
+ * GET with optional polling and live refresh (refetch, at most once a second, when the server
+ * streams a new check result; polling stays on as the fallback if the stream drops). Keeps the previous data while refetching so charts and tables hold
  * their frame. A 401 sends the visitor to the login page.
  */
-export function useApi<T>(path: string | null, opts: { interval?: number } = {}): UseApi<T> {
+export function useApi<T>(path: string | null, opts: { interval?: number; live?: boolean } = {}): UseApi<T> {
   const [data, setData] = useState<T | undefined>();
   const [error, setError] = useState<unknown>();
   const [loading, setLoading] = useState(path !== null);
@@ -63,6 +65,22 @@ export function useApi<T>(path: string | null, opts: { interval?: number } = {})
       seq.current++;
     };
   }, [path, opts.interval, load]);
+
+  useEffect(() => {
+    if (path === null || !opts.live) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const off = subscribeLive(() => {
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        void load();
+      }, 1000);
+    });
+    return () => {
+      off();
+      if (timer) clearTimeout(timer);
+    };
+  }, [path, opts.live, load]);
 
   return { data, error, loading, refreshing, refresh: () => void load() };
 }

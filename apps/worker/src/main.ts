@@ -74,7 +74,10 @@ if (role === "all" || role === "scheduler") {
 }
 
 if (role === "all" || role === "worker") {
-  worker = new Worker(QUEUE, (job) => processCheck(db, job.data), {
+  worker = new Worker(QUEUE, (job) =>
+    processCheck(db, job.data, undefined, {}, (orgId, event) =>
+      connection.publish(`live:${orgId}`, JSON.stringify(event)),
+    ), {
     connection: connection.duplicate(),
     concurrency,
     lockDuration,

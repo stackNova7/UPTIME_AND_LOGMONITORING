@@ -176,6 +176,28 @@ d("API (real Postgres)", () => {
     expect((await app.inject({ method: "GET", url: "/api/public/status/no-such-org" })).statusCode).toBe(404);
   });
 
+  it("serves 7d series from the rollup when it exists, matching raw counts", async () => {
+    const [{ ok }] = (await db.execute<{ ok: boolean }>(sql`SELECT to_regclass('check_stats_15m') IS NOT NULL AS ok`)).rows as [{ ok: boolean }];
+    if (!ok) return; // plain Postgres: the raw path is covered by the overview test
+    const cookie = await signUp(`rollup-${Date.now()}@example.com`);
+    const m = (await app.inject({ method: "POST", url: "/api/monitors", headers: { cookie }, payload: { name: "r", url: "https://example.com" } })).json();
+    const now = Date.now();
+    await db.insert(checkResults).values(
+      Array.from({ length: 40 }, (_, i) => ({
+        monitorId: m.id,
+        checkedAt: new Date(now - (i + 1) * 60_000 * 20),
+        status: (i % 10 === 0 ? "down" : "up") as "up" | "down",
+        responseTimeMs: i % 10 === 0 ? null : 100 + i,
+        statusCode: 200,
+        error: null,
+      })),
+    );
+    const res = await app.inject({ method: "GET", url: `/api/monitors/${m.id}/series?window=7d`, headers: { cookie } });
+    const pts = res.json().points as { up: number; down: number; p50: number | null }[];
+    expect(pts.reduce((n, p) => n + p.up + p.down, 0)).toBe(40);
+    expect(pts.reduce((n, p) => n + p.down, 0)).toBe(4);
+  });
+
   it("isolates organizations from each other", async () => {
     const a = await signUp(`orga-${Date.now()}@example.com`);
     const b = await signUp(`orgb-${Date.now()}@example.com`);

@@ -92,6 +92,19 @@ d("scheduler and processor (real Postgres)", () => {
     await processCheck(db, job, async () => ({ status: "down", responseTimeMs: 1, statusCode: 500, error: "x" }));
     expect(await db.select().from(checkResults).where(eq(checkResults.monitorId, m!.id))).toHaveLength(1);
 
+    // A live event goes out only for a newly stored result, and a failing publisher never fails the check.
+    const events: unknown[] = [];
+    const next = { monitorId: m!.id, scheduledFor: job.scheduledFor + 30_000 };
+    const ok = async () => ({ status: "up" as const, responseTimeMs: 7, statusCode: 200, error: null });
+    await processCheck(db, next, ok, {}, (org, ev) => void events.push([org, ev]));
+    await processCheck(db, next, ok, {}, (org, ev) => void events.push([org, ev]));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject([orgId, { type: "check", monitorId: m!.id, status: "up", state: "up" }]);
+    const third = { monitorId: m!.id, scheduledFor: job.scheduledFor + 60_000 };
+    await expect(
+      processCheck(db, third, ok, {}, () => Promise.reject(new Error("redis down"))),
+    ).resolves.toBe(true);
+
     await db.update(monitors).set({ isActive: false }).where(eq(monitors.id, m!.id));
     expect(await processCheck(db, job)).toBe(false);
     expect(await processCheck(db, { ...job, monitorId: "00000000-0000-0000-0000-000000000000" })).toBe(false);

@@ -71,6 +71,12 @@
       "namedRegex": "^/channels(?:/)?$"
     },
     {
+      "page": "/icon.svg",
+      "regex": "^/icon\\.svg(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/icon\\.svg(?:/)?$"
+    },
+    {
       "page": "/incidents",
       "regex": "^/incidents(?:/)?$",
       "routeKeys": {},

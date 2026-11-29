@@ -35,7 +35,7 @@ function useDelayed(active: boolean, ms = 150) {
 const GRID = "md:grid md:grid-cols-[168px_minmax(0,1fr)_minmax(220px,300px)_88px_96px_16px] md:items-center md:gap-x-4";
 
 export default function MonitorsPage() {
-  const { data, error, loading, refresh } = useApi<{ monitors: OverviewMonitor[] }>("/api/overview", { interval: 15_000 });
+  const { data, error, loading, refresh } = useApi<{ monitors: OverviewMonitor[] }>("/api/overview", { interval: 30_000, live: true });
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const showSkeleton = useDelayed(loading);

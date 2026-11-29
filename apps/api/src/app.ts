@@ -16,6 +16,7 @@ import {
 } from "@upm/db";
 import type { Auth } from "./auth.js";
 import { registerPublicRoutes, registerReadRoutes } from "./read.js";
+import { registerLiveRoutes } from "./live.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -49,7 +50,7 @@ const idParams = {
   properties: { id: { type: "string", format: "uuid" } },
 } as const;
 
-export function buildApp(db: Db, auth: Auth): FastifyInstance {
+export function buildApp(db: Db, auth: Auth, opts: { redisUrl?: string } = {}): FastifyInstance {
   const app = Fastify({ logger: process.env.NODE_ENV !== "test" });
 
   app.get("/health", async () => ({ ok: true }));
@@ -102,6 +103,7 @@ export function buildApp(db: Db, auth: Auth): FastifyInstance {
     });
 
     registerReadRoutes(scope, db);
+    registerLiveRoutes(scope, opts.redisUrl);
 
     scope.get("/api/monitors", async (req) =>
       db.select().from(monitors).where(eq(monitors.organizationId, req.orgId)).orderBy(desc(monitors.createdAt)),
