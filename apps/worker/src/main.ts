@@ -12,7 +12,11 @@ if (!databaseUrl || !redisUrl) throw new Error("DATABASE_URL and REDIS_URL are r
 const role = process.env.WORKER_ROLE ?? "all";
 const concurrency = Number(process.env.WORKER_CONCURRENCY ?? 20);
 const tickMs = Number(process.env.SCHEDULER_TICK_MS ?? 1000);
-const QUEUE = "checks";
+const QUEUE = process.env.QUEUE_NAME ?? "checks";
+const DEAD_QUEUE = `${QUEUE}-dead`;
+const ATTEMPTS = 3;
+const lockDuration = Number(process.env.LOCK_DURATION_MS ?? 30_000);
+const stalledInterval = Number(process.env.STALLED_INTERVAL_MS ?? 30_000);
 
 const { db, pool } = createDb(databaseUrl);
 await runMigrations(pool);
@@ -21,12 +25,15 @@ const connection = new Redis(redisUrl, { maxRetriesPerRequest: null });
 const queue = new Queue(QUEUE, {
   connection,
   defaultJobOptions: {
-    attempts: 3,
+    attempts: ATTEMPTS,
     backoff: { type: "exponential", delay: 2000 },
     removeOnComplete: { age: 3600, count: 1000 },
     removeOnFail: { age: 24 * 3600 },
   },
 });
+
+// Jobs that exhaust their retries are copied here so they can be inspected or replayed.
+const deadQueue = new Queue(DEAD_QUEUE, { connection });
 
 let timer: NodeJS.Timeout | undefined;
 let worker: Worker | undefined;
@@ -48,11 +55,20 @@ if (role === "all" || role === "scheduler") {
 }
 
 if (role === "all" || role === "worker") {
-  worker = new Worker(QUEUE, (job) => processCheck(db, job.data.monitorId), {
+  worker = new Worker(QUEUE, (job) => processCheck(db, job.data), {
     connection: connection.duplicate(),
     concurrency,
+    lockDuration,
+    stalledInterval,
   });
-  worker.on("failed", (job, err) => console.error(`job ${job?.id} failed`, err));
+  worker.on("failed", async (job, err) => {
+    console.error(`job ${job?.id} failed (attempt ${job?.attemptsMade}/${ATTEMPTS})`, err);
+    if (job && job.attemptsMade >= ATTEMPTS) {
+      await deadQueue
+        .add("dead", { ...job.data, error: err.message }, { jobId: `${job.id}` })
+        .catch((e) => console.error("dead-letter failed", e));
+    }
+  });
 }
 
 console.log(`worker started (role=${role}, concurrency=${concurrency})`);
@@ -61,6 +77,7 @@ async function shutdown() {
   if (timer) clearInterval(timer);
   await worker?.close();
   await queue.close();
+  await deadQueue.close();
   await connection.quit();
   await pool.end();
   process.exit(0);

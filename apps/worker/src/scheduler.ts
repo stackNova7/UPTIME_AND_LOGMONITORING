@@ -2,7 +2,7 @@ import { sql, type Db } from "@upm/db";
 
 /** Anything with BullMQ's `add(name, data, { jobId })` shape. Lets tests pass a fake. */
 export interface CheckQueue {
-  add(name: string, data: { monitorId: string }, opts: { jobId: string }): Promise<unknown>;
+  add(name: string, data: { monitorId: string; scheduledFor: number }, opts: { jobId: string }): Promise<unknown>;
 }
 
 interface DueRow extends Record<string, unknown> {
@@ -37,7 +37,7 @@ export async function schedulerTick(
 
     for (const row of due.rows) {
       const slot = new Date(row.next_run_at).getTime();
-      await queue.add("check", { monitorId: row.id }, { jobId: `${row.id}_${slot}` });
+      await queue.add("check", { monitorId: row.id, scheduledFor: slot }, { jobId: `${row.id}_${slot}` });
 
       // If we fell behind, skip missed slots instead of firing a burst of catch-up checks.
       const next = Math.max(slot + row.interval_seconds * 1000, now.getTime());
