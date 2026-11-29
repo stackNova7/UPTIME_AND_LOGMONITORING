@@ -1,10 +1,14 @@
 # Production override. Use together with the base file:
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.prod up -d
 # Only Caddy is reachable from the internet; Postgres, Redis, API and web stay on the private network.
+# The base file falls back to the password "upm" for local use; here an empty POSTGRES_PASSWORD
+# stops the start instead. The API also refuses the example BETTER_AUTH_SECRET on a real domain.
 services:
   postgres:
     ports: !reset []
     restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.prod}
   redis:
     ports: !reset []
     restart: unless-stopped
@@ -12,15 +16,21 @@ services:
     image: ghcr.io/stacknova7/uptime_and_logmonitoring/api:latest
     ports: !reset []
     environment:
+      DATABASE_URL: postgres://upm:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.prod}@postgres:5432/upm
       BETTER_AUTH_URL: https://${DOMAIN:?set DOMAIN in .env.prod}
       TRUSTED_ORIGINS: https://${DOMAIN}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       RESEND_FROM: ${RESEND_FROM:-}
+      LOG_INGEST_LIMIT_PER_MINUTE: ${LOG_INGEST_LIMIT_PER_MINUTE:-60000}
+      # Only the first account can sign up; set ALLOW_SIGNUP=true in .env.prod to let anyone in.
+      ALLOW_SIGNUP: ${ALLOW_SIGNUP:-false}
   worker:
     image: ghcr.io/stacknova7/uptime_and_logmonitoring/worker:latest
     environment:
+      DATABASE_URL: postgres://upm:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.prod}@postgres:5432/upm
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       RESEND_FROM: ${RESEND_FROM:-}
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-14}
   web:
     image: ghcr.io/stacknova7/uptime_and_logmonitoring/web:latest
     ports: !reset []

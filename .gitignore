@@ -5,3 +5,4 @@ dist
 coverage
 dump.rdb
 .env.prod
+.next

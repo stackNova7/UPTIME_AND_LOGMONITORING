@@ -22,7 +22,7 @@ describe("log client", () => {
       req.on("end", () => {
         const status = respond(received.length + 1);
         received.push({ auth: req.headers.authorization, body: JSON.parse(data) });
-        res.writeHead(status).end("{}");
+        res.writeHead(status, status === 429 ? { "retry-after": "20" } : {}).end("{}");
       });
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -66,6 +66,19 @@ describe("log client", () => {
     await l.close(); // close makes a final attempt even while backing off
     const delivered = received.filter((r) => r.body.logs.length).flatMap((r) => r.body.logs.map((e) => e.message));
     expect(delivered.slice(-2)).toEqual(["one", "two"]);
+  });
+
+  it("waits out a rate limit for as long as Retry-After says, keeping the entries", async () => {
+    respond = (n) => (n === 1 ? 429 : 202);
+    const l = make();
+    l.info("limited");
+    await l.flush();
+    expect(errors[0]).toContain("HTTP 429");
+    await new Promise((r) => setTimeout(r, 1100));
+    await l.flush(); // past the normal 1 s first backoff, but Retry-After asked for 20 s, so nothing is sent yet
+    expect(received).toHaveLength(1);
+    await l.close(); // the final attempt delivers it
+    expect(received.at(-1)!.body.logs.map((e) => e.message)).toEqual(["limited"]);
   });
 
   it("drops a rejected batch instead of retrying it forever", async () => {

@@ -11,7 +11,7 @@ A self-hosted uptime and log monitor. It checks your websites and ports on a sch
 - HTTP checks (expected status, optional keyword) and TCP port checks, every 30 seconds to 1 hour.
 - Incidents with a flap guard: a monitor goes down after N consecutive failures (default 3) and recovers after M passes (default 2), so one blip never pages anyone.
 - Alerts through an outbox with retries: Slack, generic webhook, Resend email. Reminders every hour, at most 3 per incident.
-- Log ingestion with hashed API keys, full-text search, filters by service, level and time, and a timeline that shows log volume with incidents shaded behind it.
+- Log ingestion with hashed API keys and a per-organization rate limit, prefix full-text search, filters by service, level and time, a live tail, and a timeline that shows log volume with incidents shaded behind it.
 - Dashboard with live updates, uptime, p50/p95/p99 latency, 24 hour / 7 day / 30 day charts (each with a table view), and a public status page that shows names and state only, never addresses.
 
 ## Architecture
@@ -67,9 +67,12 @@ How it works:
 
 - **Keys are shown once and stored as SHA-256 hashes.** Keys are 256 random bits, so a fast hash is enough and ingest needs a cheap lookup on every request. A key can only write logs for its organization. Revoking one takes effect on the next request.
 - **Ingest** takes up to 500 entries per request (message up to 8 KB, attrs up to 8 KB of JSON). A request is stored whole or rejected whole. Timestamps more than 5 minutes in the future are clamped, so a wrong clock cannot pin entries to the top of every search.
-- **Search** uses a generated `tsvector` column (`simple` configuration, so identifiers and error codes are not stemmed) with a GIN index, and `websearch_to_tsquery`, so quotes, `or` and `-exclusions` work and odd input is just text. Results page with a timestamp cursor.
-- **The timeline** counts logs and errors per bucket (15 minutes over 24 hours, 2 hours over 7 days) with the same filters as the search, and returns the incidents in the window. Clicking a bucket narrows the list to it.
-- **Retention:** a worker job deletes entries older than `LOG_RETENTION_DAYS` (default 14) in batches, every hour. With TimescaleDB the table is a hypertable chunked by day.
+- **Rate limit:** each organization may send `LOG_INGEST_LIMIT_PER_MINUTE` entries a minute (default 60,000), counted in Redis so several API instances share one budget. Over the limit, ingest answers `429` with `Retry-After`, and the log client waits that long before retrying. A refused batch does not count against the budget. Without Redis the count is kept per API process; if Redis is unreachable, logs are let through rather than lost.
+- **Search** uses a generated `tsvector` column (`simple` configuration, so identifiers and error codes are not stemmed) with a GIN index. Input goes through `websearch_to_tsquery`, so quotes, `or` and `-exclusions` work and odd input is just text, and every word then matches as a prefix: `card_decl` finds `card_declined`, `time` finds `timeout`.
+- **Paging** uses a `(timestamp, seq)` cursor. `seq` is an ingest sequence number, so entries that share a timestamp (a batch sent without timestamps shares one) are never skipped or shown twice across pages.
+- **Live tail:** after each stored batch the API publishes a `logs` event on the organization's live stream (at most one a second). The logs page then asks `/api/logs/tail` for entries stored since the newest one it has, by `seq` rather than by timestamp, so an entry that arrives late with an old timestamp still appears in its place. Polling every 15 seconds is the fallback, and a Pause button stops the list from moving while you read.
+- **The timeline** counts logs and errors per bucket (15 minutes over 24 hours, 2 hours over 7 days) with the same filters as the search, and returns the incidents in the window. Clicking a bucket, or moving to it with the arrow keys and pressing Enter, narrows the list to it.
+- **Retention:** every hour a worker job removes entries older than `LOG_RETENTION_DAYS` (default 14). With TimescaleDB the table is a hypertable chunked by day, and whole chunks past the cutoff are dropped with `drop_chunks`, which is a metadata operation; only the chunk straddling the cutoff is deleted row by row, in time slices. On plain Postgres everything goes through the sliced delete.
 
 ## Load test
 
@@ -141,10 +144,14 @@ Without `DATABASE_URL` and `REDIS_URL` the integration tests are skipped. On pla
 | `DATABASE_URL`, `REDIS_URL` | api, worker | Connections |
 | `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` | api | Session signing and the public origin |
 | `TRUSTED_ORIGINS` | api | Origins allowed to sign in (the web origin) |
+| `ALLOW_SIGNUP` | api | `true` (default) lets anyone create an account. `false` allows only the first account, so a fresh server can be claimed and is then closed. The production compose file defaults to `false` |
+| `LOG_INGEST_LIMIT_PER_MINUTE` | api | Log entries one organization may send per minute (default 60,000; 0 turns it off) |
 | `API_URL` | web | Where `/api/*` is proxied. Baked in at build time, so it is a build argument in Docker |
 | `RESEND_API_KEY`, `RESEND_FROM` | worker | Email alerts |
 | `LOG_RETENTION_DAYS` | worker | How long logs are kept (default 14) |
 | `WORKER_ROLE`, `WORKER_CONCURRENCY`, `SCHEDULER_TICK_MS`, `QUEUE_NAME` | worker | Scaling and tuning |
+
+Numeric settings are checked at startup: a value that is not a whole number in range (`SCHEDULER_TICK_MS=1s`, say) stops the process with the variable's name instead of running with `NaN`. On any address other than localhost the API also refuses to start with the example `BETTER_AUTH_SECRET` or one shorter than 32 characters.
 
 ## API
 
@@ -155,7 +162,7 @@ All `/api` routes except auth, the health check and the public status page need 
 | POST | `/api/auth/sign-up/email`, `/api/auth/sign-in/email` | Better Auth |
 | GET | `/api/me` | Current user and organization |
 | GET, POST | `/api/monitors` | HTTP or TCP (`tcp://host:port`) |
-| GET, PATCH, DELETE | `/api/monitors/:id` | Other organizations' monitors return 404 |
+| GET, PATCH, DELETE | `/api/monitors/:id` | Other organizations' monitors return 404. A new URL or interval, or a resume, schedules a check right away |
 | GET | `/api/monitors/:id/results?limit=` | Newest first |
 | GET | `/api/monitors/:id/stats?window=24h\|7d\|30d` | Uptime and p50/p95/p99 |
 | GET | `/api/monitors/:id/series?window=` | Bucketed series for charts |
@@ -165,9 +172,10 @@ All `/api` routes except auth, the health check and the public status page need 
 | GET, POST, DELETE | `/api/channels`, `/api/channels/:id` | Slack and webhook URLs must be https |
 | GET, POST, DELETE | `/api/api-keys`, `/api/api-keys/:id` | Create returns the key once; delete revokes |
 | POST | `/api/logs` | Ingest. Authenticated by `Authorization: Bearer <API key>`, not by session |
-| GET | `/api/logs?q=&service=&level=&from=&to=&before=&limit=` | Search, newest first. `level` is a comma list |
+| GET | `/api/logs?q=&service=&level=&from=&to=&before=&limit=` | Search, newest first. `level` is a comma list; `before` is the `nextBefore` cursor of the previous page. The first page also returns `tailAfter` |
+| GET | `/api/logs/tail?after=&q=&service=&level=&from=&to=` | Entries stored after the `after` sequence number that match the filters, oldest first, with the next `after` |
 | GET | `/api/logs/services`, `/api/logs/timeline?window=24h\|7d` | Filter values; volume per bucket plus incidents |
-| GET | `/api/stream` | Server-Sent Events with live check results |
+| GET | `/api/stream` | Server-Sent Events: `check` events with live results, `logs` events when new logs are stored |
 | GET | `/api/public/status/:slug` | No auth; names and state only |
 | GET | `/health` | |
 
@@ -175,12 +183,13 @@ All `/api` routes except auth, the health check and the public status page need 
 
 Done: the check engine, incidents and alerts, the dashboard, live updates, rollups, log ingestion and search, CI with image builds.
 
-Not done yet: a deployed instance. `docker compose up` has been built in CI but not run end to end, and tests use service containers rather than Testcontainers.
+The production compose stack (base file, prod override and Caddy) has been built and run end to end locally with `DOMAIN=localhost`: HTTPS through Caddy, first sign-up allowed and the second refused, a real check stored by the worker, log ingest, prefix search, the paging cursor and a `logs` event on the live stream.
+
+Not done yet: a deployed instance on a public domain, and tests use service containers rather than Testcontainers.
 
 Known limits of the logs feature:
 
-- No rate limiting or per-organization quota on ingest; the only bounds are 500 entries and 2 MB per request.
-- Search matches whole words, not substrings or typos (`card_decl` will not find `card_declined`), and there is no live tail: the list refreshes every 15 seconds.
-- Retention is a batched `DELETE`, not `drop_chunks`, which is simpler and works without TimescaleDB but is slower on very large tables.
-- The timeline chart is mouse-driven; keyboard and screen-reader users get the same numbers from its table view.
+- The ingest limit uses fixed one-minute windows, so up to twice the limit can get through around a window boundary. It is there to stop a runaway sender, not to meter usage.
+- Search matches word prefixes, not substrings in the middle of a word or typos (`declined` finds `card_declined`, `clined` does not).
+- Migration 0008 adds the `seq` column with a sequence default, which rewrites `log_entries` once. On a very large existing log table, run it in a quiet moment.
 - Logs were exercised end to end with the demo data and tests, not under load: the load test above covers checks only.

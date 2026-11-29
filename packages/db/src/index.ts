@@ -5,6 +5,7 @@ import * as schema from "./schema.js";
 export * from "./schema.js";
 export { schema };
 export { runMigrations } from "./migrate.js";
+export { authSecretProblem, intFromEnv } from "./env.js";
 
 export type Db = ReturnType<typeof createDb>["db"];
 
