@@ -1,0 +1,167 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "@fontsource-variable/schibsted-grotesk/wght.css";
+
+/*
+  Tokens. Roles, not raw hex, are used everywhere below this block.
+  Surfaces: canvas (L0, ~60%) -> surface (L1, ~30%: sidebar, list frames) -> overlay (L2: dialogs).
+  Accent (~10%) is a single blue used for actions, links and focus only.
+  Status colours are fixed and always paired with an icon and a word; the *-text variants meet 4.5:1 for copy.
+  Chart series are palette slots 1-3, validated for colour-blind separation in both modes.
+*/
+:root {
+  color-scheme: light;
+  --canvas: #e8edf1;
+  --surface: #f7f9fb;
+  --overlay: #ffffff;
+  --ink: #13212c;
+  --ink-2: #44566a;
+  --ink-3: #566879;
+  --line: color-mix(in srgb, #13212c 11%, transparent);
+  --line-strong: color-mix(in srgb, #13212c 26%, transparent);
+  --brand: #1b64be;
+  --brand-hover: #0f4a96;
+  --brand-fg: #ffffff;
+  --wash: color-mix(in srgb, #13212c 6%, transparent);
+
+  --good: #0aac23;
+  --good-text: #006c10;
+  --bad: #dc3c3d;
+  --bad-text: #b02021;
+  --bad-solid: #c42a2b;
+  --warn: #fbb315;
+  --warn-text: #7a5200;
+
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --grid: color-mix(in srgb, #13212c 9%, transparent);
+  --axis: color-mix(in srgb, #13212c 28%, transparent);
+
+  --shadow-soft: 0 1px 3px rgba(19, 33, 44, 0.06);
+  --shadow-overlay: 0 8px 28px rgba(19, 33, 44, 0.07);
+
+  --vp-narrow: 375px;
+  --vp-medium: 768px;
+  --vp-wide: 1280px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --canvas: #0d131a;
+    --surface: #141c25;
+    --overlay: #1a2430;
+    --ink: #e6edf3;
+    --ink-2: #a6b6c4;
+    --ink-3: #8c9eae;
+    --line: color-mix(in srgb, #ffffff 11%, transparent);
+    --line-strong: color-mix(in srgb, #ffffff 28%, transparent);
+    --brand: #2f6fd0;
+    --brand-hover: #4783e0;
+    --wash: color-mix(in srgb, #ffffff 7%, transparent);
+
+    --good-text: #53c556;
+    --bad-text: #ff8183;
+    --bad-solid: #dc3c3d;
+    --warn-text: #fbb315;
+
+    --series-1: #338ced;
+    --series-2: #e76624;
+    --series-3: #00a888;
+    --grid: color-mix(in srgb, #ffffff 9%, transparent);
+    --axis: color-mix(in srgb, #ffffff 30%, transparent);
+
+    --shadow-soft: none;
+    --shadow-overlay: 0 8px 28px rgba(0, 0, 0, 0.35);
+  }
+}
+
+/* shadcn token names mapped onto the roles above */
+@theme inline {
+  --color-background: var(--canvas);
+  --color-foreground: var(--ink);
+  --color-card: var(--surface);
+  --color-card-foreground: var(--ink);
+  --color-popover: var(--overlay);
+  --color-popover-foreground: var(--ink);
+  --color-primary: var(--brand);
+  --color-primary-foreground: var(--brand-fg);
+  --color-secondary: var(--wash);
+  --color-secondary-foreground: var(--ink);
+  --color-muted: var(--wash);
+  --color-muted-foreground: var(--ink-2);
+  --color-accent: var(--wash);
+  --color-accent-foreground: var(--ink);
+  --color-destructive: var(--bad-solid);
+  --color-border: var(--line);
+  --color-input: var(--line-strong);
+  --color-ring: var(--brand);
+  --font-sans: "Schibsted Grotesk Variable", ui-sans-serif, system-ui, sans-serif;
+  --radius-control: 6px;
+  --radius-panel: 8px;
+}
+
+html {
+  background: var(--canvas);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 100%;
+}
+
+body {
+  font-size: 1rem;
+  line-height: 1.55;
+  font-weight: 400;
+  font-feature-settings: "tnum" 0;
+  -webkit-font-smoothing: antialiased;
+  min-height: 100dvh;
+}
+
+h1, h2, h3 { font-weight: 600; line-height: 1.2; }
+
+/* Columns of figures must align. Everything numeric opts in with .num. */
+.num { font-variant-numeric: tabular-nums; }
+
+a { color: inherit; }
+
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+/* Page content is capped; the app shell is not. */
+.page { width: 100%; max-width: var(--vp-wide); margin-inline: auto; padding: 24px 16px 64px; }
+@media (min-width: 768px) { .page { padding: 32px 32px 80px; } }
+
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-soft);
+}
+@media (prefers-color-scheme: dark) {
+  .panel { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05); }
+}
+
+.hairline-t { border-top: 1px solid var(--line); }
+
+/* Rows that are links get a resting cue (the chevron) plus a hover wash. */
+.row-link { transition: background-color 120ms ease-out; }
+@media (hover: hover) { .row-link:hover { background: var(--wash); } }
+
+/* Skeletons: static unless motion is welcome. */
+.skeleton { background: var(--wash); border-radius: 4px; }
+@media (prefers-reduced-motion: no-preference) {
+  .skeleton { animation: pulse-soft 1.6s ease-in-out infinite; }
+}
+@keyframes pulse-soft { 50% { opacity: 0.55; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}

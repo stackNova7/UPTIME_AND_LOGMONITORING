@@ -10,7 +10,8 @@ const port = Number(process.env.PORT ?? 3000);
 const { db, pool } = createDb(databaseUrl);
 await runMigrations(pool);
 
-const auth = createAuth(db, { secret, baseURL: process.env.BETTER_AUTH_URL ?? `http://localhost:${port}` });
+const trustedOrigins = (process.env.TRUSTED_ORIGINS ?? "").split(",").map((o) => o.trim()).filter(Boolean);
+const auth = createAuth(db, { secret, baseURL: process.env.BETTER_AUTH_URL ?? `http://localhost:${port}`, trustedOrigins });
 const app = buildApp(db, auth);
 
 const close = async () => {

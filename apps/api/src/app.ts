@@ -9,6 +9,7 @@ import {
   inArray,
   memberships,
   monitors,
+  organizations,
   notificationChannels,
   sql,
   type Db,
@@ -89,6 +90,15 @@ export function buildApp(db: Db, auth: Auth): FastifyInstance {
       if (!m) return reply.status(403).send({ error: "no organization" });
       req.userId = session.user.id;
       req.orgId = m.organizationId;
+    });
+
+    scope.get("/api/me", async (req) => {
+      const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) });
+      const [org] = await db.select().from(organizations).where(eq(organizations.id, req.orgId));
+      return {
+        user: { id: req.userId, name: session?.user.name ?? "", email: session?.user.email ?? "" },
+        organization: org ? { id: org.id, name: org.name, slug: org.slug } : null,
+      };
     });
 
     registerReadRoutes(scope, db);

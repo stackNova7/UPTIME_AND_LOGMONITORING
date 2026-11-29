@@ -6,6 +6,8 @@ import { accounts, memberships, organizations, sessions, users, verifications, t
 export interface AuthConfig {
   secret: string;
   baseURL: string;
+  /** Extra browser origins allowed to call the auth endpoints (the web app origin). */
+  trustedOrigins?: string[];
 }
 
 function slugFor(email: string): string {
@@ -18,6 +20,7 @@ export function createAuth(db: Db, config: AuthConfig) {
   return betterAuth({
     secret: config.secret,
     baseURL: config.baseURL,
+    trustedOrigins: config.trustedOrigins,
     database: drizzleAdapter(db, {
       provider: "pg",
       schema: { user: users, session: sessions, account: accounts, verification: verifications },
