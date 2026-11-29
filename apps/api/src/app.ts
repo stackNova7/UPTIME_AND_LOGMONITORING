@@ -1,6 +1,18 @@
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { fromNodeHeaders } from "better-auth/node";
-import { and, checkResults, desc, eq, memberships, monitors, type Db } from "@upm/db";
+import {
+  and,
+  checkResults,
+  desc,
+  eq,
+  incidents,
+  inArray,
+  memberships,
+  monitors,
+  notificationChannels,
+  sql,
+  type Db,
+} from "@upm/db";
 import type { Auth } from "./auth.js";
 
 declare module "fastify" {
@@ -158,6 +170,91 @@ export function buildApp(db: Db, auth: Auth): FastifyInstance {
           .limit(limit);
       },
     );
+
+    // ---- Notification channels ----
+    const channelBody = {
+      type: "object",
+      additionalProperties: false,
+      required: ["type", "name", "config"],
+      properties: {
+        type: { type: "string", enum: ["email", "slack", "webhook"] },
+        name: { type: "string", minLength: 1, maxLength: 100 },
+        config: { type: "object", additionalProperties: { type: "string" } },
+        isActive: { type: "boolean" },
+      },
+    } as const;
+
+    scope.get("/api/channels", async (req) =>
+      db.select().from(notificationChannels).where(eq(notificationChannels.organizationId, req.orgId)),
+    );
+
+    scope.post("/api/channels", { schema: { body: channelBody } }, async (req, reply) => {
+      const body = req.body as { type: "email" | "slack" | "webhook"; name: string; config: Record<string, string>; isActive?: boolean };
+      let config: Record<string, string>;
+      if (body.type === "email") {
+        const to = body.config.to;
+        if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) return reply.status(400).send({ error: "email channel needs config.to (an email address)" });
+        config = { to };
+      } else {
+        const url = body.config.url;
+        const ok = (() => {
+          try {
+            return !!url && new URL(url).protocol === "https:";
+          } catch {
+            return false;
+          }
+        })();
+        if (!ok) return reply.status(400).send({ error: `${body.type} channel needs config.url (an https:// URL)` });
+        config = { url: url! };
+      }
+      const [created] = await db
+        .insert(notificationChannels)
+        .values({ organizationId: req.orgId, type: body.type, name: body.name, config, isActive: body.isActive ?? true })
+        .returning();
+      return reply.status(201).send(created);
+    });
+
+    scope.delete("/api/channels/:id", { schema: { params: idParams } }, async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const deleted = await db
+        .delete(notificationChannels)
+        .where(and(eq(notificationChannels.id, id), eq(notificationChannels.organizationId, req.orgId)))
+        .returning({ id: notificationChannels.id });
+      return deleted.length ? reply.status(204).send() : reply.status(404).send({ error: "not found" });
+    });
+
+    // ---- Incidents ----
+    const orgMonitorIds = () => db.select({ id: monitors.id }).from(monitors);
+
+    scope.get(
+      "/api/incidents",
+      { schema: { querystring: { type: "object", properties: { open: { type: "boolean" }, limit: { type: "integer", minimum: 1, maximum: 500, default: 100 } } } } },
+      async (req) => {
+        const { open, limit } = req.query as { open?: boolean; limit: number };
+        const mine = await orgMonitorIds().where(eq(monitors.organizationId, req.orgId));
+        const ids = mine.map((m) => m.id);
+        if (!ids.length) return [];
+        return db
+          .select()
+          .from(incidents)
+          .where(and(inArray(incidents.monitorId, ids), open ? sql`${incidents.resolvedAt} IS NULL` : undefined))
+          .orderBy(desc(incidents.startedAt))
+          .limit(limit);
+      },
+    );
+
+    scope.post("/api/incidents/:id/acknowledge", { schema: { params: idParams } }, async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const mine = await orgMonitorIds().where(eq(monitors.organizationId, req.orgId));
+      const ids = mine.map((m) => m.id);
+      if (!ids.length) return reply.status(404).send({ error: "not found" });
+      const [updated] = await db
+        .update(incidents)
+        .set({ acknowledgedBy: req.userId, acknowledgedAt: new Date() })
+        .where(and(eq(incidents.id, id), inArray(incidents.monitorId, ids)))
+        .returning();
+      return updated ?? reply.status(404).send({ error: "not found" });
+    });
   });
 
   return app;

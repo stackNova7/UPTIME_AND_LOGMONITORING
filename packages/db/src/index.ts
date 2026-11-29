@@ -16,4 +16,4 @@ export function createDb(connectionString: string) {
 
 // Re-exported so apps use the exact drizzle-orm instance the schema was built with
 // (a second copy in node_modules breaks SQL/column type compatibility).
-export { and, desc, eq, sql } from "drizzle-orm";
+export { and, asc, desc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
