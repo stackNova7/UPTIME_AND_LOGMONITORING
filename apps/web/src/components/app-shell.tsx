@@ -7,6 +7,8 @@ import { Activity, BellRing, ExternalLink, KeyRound, Menu, ScrollText, TriangleA
 import { api } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 import { Button } from "@/components/ui/button";
+import { IconButton } from "@/components/icon-button";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
 interface Me {
@@ -108,32 +110,34 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [open]);
 
   return (
-    <div className="min-h-dvh w-full md:grid md:grid-cols-[240px_1fr]">
-      <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-[var(--radius-control)] focus:bg-[var(--overlay)] focus:px-3 focus:py-2">
-        Skip to content
-      </a>
+    <TooltipProvider>
+      <div className="min-h-dvh w-full md:grid md:grid-cols-[240px_1fr]">
+        <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-[var(--radius-control)] focus:bg-[var(--overlay)] focus:px-3 focus:py-2">
+          Skip to content
+        </a>
 
-      <aside className="sticky top-0 hidden h-dvh border-r border-[var(--line)] bg-[var(--surface)] md:block">
-        <Nav me={me} />
-      </aside>
+        <aside className="sticky top-0 hidden h-dvh border-r border-[var(--line)] bg-[var(--surface)] md:block">
+          <Nav me={me} />
+        </aside>
 
-      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-[var(--line)] bg-[var(--surface)] px-2 md:hidden">
-        <Link href="/monitors" className="flex min-h-11 items-center px-2 text-base font-semibold">
-          Uptime
-        </Link>
-        <Button ref={menuRef} variant="ghost" size="icon" aria-label={open ? "Close menu" : "Open menu"} aria-expanded={open} aria-controls="mobile-nav" onClick={() => setOpen((o) => !o)}>
-          {open ? <X aria-hidden /> : <Menu aria-hidden />}
-        </Button>
-      </header>
-      {open && (
-        <div id="mobile-nav" ref={panelRef} className="fixed inset-x-0 top-[49px] bottom-0 z-20 overflow-y-auto border-t border-[var(--line)] bg-[var(--surface)] md:hidden">
-          <Nav me={me} onNavigate={() => setOpen(false)} />
-        </div>
-      )}
+        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-[var(--line)] bg-[var(--surface)] px-2 md:hidden">
+          <Link href="/monitors" className="flex min-h-11 items-center px-2 text-base font-semibold">
+            Uptime
+          </Link>
+          <IconButton ref={menuRef} label={open ? "Close menu" : "Open menu"} tooltipSide="bottom" aria-expanded={open} aria-controls="mobile-nav" onClick={() => setOpen((o) => !o)}>
+            {open ? <X aria-hidden /> : <Menu aria-hidden />}
+          </IconButton>
+        </header>
+        {open && (
+          <div id="mobile-nav" ref={panelRef} className="fixed inset-x-0 top-[49px] bottom-0 z-20 overflow-y-auto border-t border-[var(--line)] bg-[var(--surface)] md:hidden">
+            <Nav me={me} onNavigate={() => setOpen(false)} />
+          </div>
+        )}
 
-      <main id="main" className="min-w-0">
-        <div className="page">{children}</div>
-      </main>
-    </div>
+        <main id="main" className="min-w-0">
+          <div className="page">{children}</div>
+        </main>
+      </div>
+    </TooltipProvider>
   );
 }

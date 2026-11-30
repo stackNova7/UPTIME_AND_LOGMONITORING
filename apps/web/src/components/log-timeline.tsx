@@ -58,8 +58,9 @@ export function LogTimeline({
     const x = (ms: number) => M.left + ((ms - first) / span) * plotW;
     const y = (v: number) => M.top + plotH - (v / max) * plotH;
     const ticks = Array.from({ length: Math.round(max / step) + 1 }, (_, i) => i * step);
-    // Ticks land on clean local boundaries: every 6 hours for a day, every day (or every other day when narrow) for a week.
-    const stepMs = timeline.window === "24h" ? 6 * 3600_000 : (width < 520 ? 2 : 1) * 24 * 3600_000;
+    // Ticks land on clean local boundaries: every 6 hours for a day (12 when narrow, or the labels
+    // overlap), every day (or every other day when narrow) for a week.
+    const stepMs = timeline.window === "24h" ? (width < 520 ? 12 : 6) * 3600_000 : (width < 520 ? 2 : 1) * 24 * 3600_000;
     const cursor = new Date(first);
     cursor.setMinutes(0, 0, 0);
     if (timeline.window === "7d") cursor.setHours(0);

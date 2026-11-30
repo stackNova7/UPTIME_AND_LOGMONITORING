@@ -3,6 +3,7 @@
 import { useState, useSyncExternalStore } from "react";
 import { Check, Copy, KeyRound, Loader2, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { IconButton } from "@/components/icon-button";
 import { Input } from "@/components/ui/input";
 import {
   AlertDialog,
@@ -122,7 +123,7 @@ export default function ApiKeysPage() {
                 </div>
                 <AlertDialog>
                   <AlertDialogTrigger asChild>
-                    <Button variant="ghost" size="icon" aria-label={`Revoke key ${k.name}`}><Trash2 aria-hidden /></Button>
+                    <IconButton label={`Revoke key ${k.name}`}><Trash2 aria-hidden /></IconButton>
                   </AlertDialogTrigger>
                   <AlertDialogContent>
                     <AlertDialogTitle>Revoke {k.name}?</AlertDialogTitle>
