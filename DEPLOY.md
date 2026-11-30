@@ -48,7 +48,20 @@ function upm { docker compose -p upm-home -f docker-compose.yml -f docker-compos
 - **Status and logs:** `upm ps` and `upm logs -f worker`
 - **Update** after `git pull`: `upm up -d --build`
 - **Stop:** `upm down` (data is kept). `tailscale funnel --bg 8080 off` takes the public address down.
-- **Back up:** `upm exec -T postgres pg_dump -U upm -Fc -f /tmp/upm.dump upm; upm cp postgres:/tmp/upm.dump .\upm-backup.dump` (written inside the container and copied out, because PowerShell's `>` would save the dump as UTF-16, which cannot be restored). Restore with `pg_restore`.
+- **Back up:** the dump is written inside the container and copied out, because PowerShell's `>` would save it as UTF-16, which cannot be restored. pg_dump warns about circular foreign keys in TimescaleDB's own tables; that is expected, and the restore below handles it.
+  ```powershell
+  upm exec -T postgres pg_dump -U upm -Fc -f /tmp/upm.dump upm; upm cp postgres:/tmp/upm.dump .\upm-backup.dump
+  ```
+- **Restore** a backup over the current data (it replaces everything). TimescaleDB needs `timescaledb_pre_restore()` before and `timescaledb_post_restore()` after:
+  ```powershell
+  upm stop api worker
+  upm cp .\upm-backup.dump postgres:/tmp/upm.dump
+  upm exec -T postgres psql -U upm -d postgres -c "DROP DATABASE upm WITH (FORCE)" -c "CREATE DATABASE upm"
+  upm exec -T postgres psql -U upm -d upm -c "CREATE EXTENSION IF NOT EXISTS timescaledb" -c "SELECT timescaledb_pre_restore()"
+  upm exec -T postgres pg_restore -U upm -d upm /tmp/upm.dump
+  upm exec -T postgres psql -U upm -d upm -c "SELECT timescaledb_post_restore()"
+  upm start api worker
+  ```
 
 ## Notes
 - **Checks only run while this computer is on and online.** If it sleeps or loses its connection, nothing checks your sites and nothing alerts you, including about the monitor itself being down. A VPS (above) avoids that.
