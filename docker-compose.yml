@@ -29,7 +29,7 @@ services:
     environment:
       DATABASE_URL: postgres://upm:${POSTGRES_PASSWORD:-upm}@postgres:5432/upm
       REDIS_URL: redis://redis:6379
-      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET in .env}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET in your env file (.env, .env.prod or .env.home)}
       BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:3001}
       PORT: 3000
       # Browsers reach the API through the web origin, so that is the trusted origin.

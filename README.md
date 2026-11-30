@@ -151,6 +151,8 @@ That creates `demo@example.com` (password `correct-horse-battery`) with five mon
 
 To send email alerts, set `RESEND_API_KEY` and `RESEND_FROM`. Slack and webhook channels need nothing extra.
 
+To put it on the internet, [DEPLOY.md](DEPLOY.md) covers two ways: a VPS with your own domain and Caddy, or your own computer with a free Tailscale Funnel address and no server or domain (`docker-compose.home.yml`).
+
 ## Develop
 
 ```bash
