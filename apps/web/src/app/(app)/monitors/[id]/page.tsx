@@ -22,6 +22,7 @@ import { StatusLabel } from "@/components/status-label";
 import { EmptyState, ErrorPanel } from "@/components/states";
 import { api, describeError } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
+import { useDocumentTitle } from "@/lib/use-document-title";
 import {
   describeCheckError,
   formatDateTime,
@@ -49,6 +50,7 @@ export default function MonitorDetailPage() {
   const [actionError, setActionError] = useState<string>();
 
   const monitor = useApi<Monitor>(`/api/monitors/${id}`, { interval: 30_000, live: true });
+  useDocumentTitle(monitor.data?.name);
   const stats = useApi<Stats>(`/api/monitors/${id}/stats?window=${win}`, { interval: 60_000, live: true });
   const series = useApi<{ bucketSeconds: number; points: SeriesPoint[] }>(`/api/monitors/${id}/series?window=${win}`, { interval: 30_000 });
   const incidents = useApi<Incident[]>(`/api/incidents?monitorId=${id}&limit=10`, { interval: 30_000, live: true });

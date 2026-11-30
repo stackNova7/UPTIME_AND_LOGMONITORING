@@ -3,7 +3,9 @@ import { notFound } from "next/navigation";
 import { CircleCheck, CircleX, TriangleAlert } from "lucide-react";
 import { PulseTape } from "@/components/pulse-tape";
 import { StatusLabel } from "@/components/status-label";
-import { formatDateTime, formatDuration, formatPct } from "@/lib/format";
+import { LocalTime } from "@/components/local-time";
+import { StatusRefresh } from "@/components/status-refresh";
+import { formatDuration, formatPct } from "@/lib/format";
 import type { Tick } from "@/lib/types";
 
 const API_URL = process.env.API_URL ?? "http://localhost:3000";
@@ -48,6 +50,7 @@ export default async function StatusPage({ params }: { params: Promise<{ slug: s
         <Icon aria-hidden className="size-7 shrink-0" />
         {data.monitors.length === 0 ? "No services are listed yet" : overall.text}
       </h1>
+      <StatusRefresh />
 
       <section className="panel mt-8 overflow-hidden" aria-label="Services">
         {data.monitors.length === 0 ? (
@@ -81,7 +84,7 @@ export default async function StatusPage({ params }: { params: Promise<{ slug: s
               <li key={i.id} className="flex flex-wrap items-baseline justify-between gap-x-4 border-t border-[var(--line)] py-3 text-sm">
                 <span className="font-medium">{i.monitor}</span>
                 <span className="num text-[var(--ink-2)]">
-                  {formatDateTime(i.startedAt)}, {i.resolvedAt ? `resolved after ${formatDuration(new Date(i.resolvedAt).getTime() - new Date(i.startedAt).getTime())}` : "ongoing"}
+                  <LocalTime iso={i.startedAt} />, {i.resolvedAt ? `resolved after ${formatDuration(new Date(i.resolvedAt).getTime() - new Date(i.startedAt).getTime())}` : "ongoing"}
                 </span>
               </li>
             ))}

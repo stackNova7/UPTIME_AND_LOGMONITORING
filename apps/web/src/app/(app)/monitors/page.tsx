@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ChevronRight, Plus, Search, X } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { PulseTape } from "@/components/pulse-tape";
 import { StatusLabel } from "@/components/status-label";
 import { EmptyState, ErrorPanel, RowSkeleton } from "@/components/states";
@@ -74,33 +75,41 @@ export default function MonitorsPage() {
         </Link>
       </div>
 
-      <div className="mt-6 flex flex-wrap items-center gap-3">
-        <div className="relative w-full sm:max-w-sm">
-          <Search aria-hidden className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-[var(--ink-2)]" />
-          <Input
-            type="search"
-            aria-label="Search monitors"
-            placeholder="Search by name or URL"
-            className="pl-9"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
+      {/* Each control carries a visible label, so search is recognisable even while typing. */}
+      <div className="mt-6 flex flex-wrap items-end gap-3">
+        <div className="w-full space-y-1.5 sm:max-w-sm">
+          <Label htmlFor="m-search">Search</Label>
+          <div className="relative">
+            <Search aria-hidden className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-[var(--ink-2)]" />
+            <Input
+              id="m-search"
+              type="search"
+              placeholder="checkout, example.com"
+              className="pl-9"
+              autoComplete="off"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
         </div>
-        <div role="group" aria-label="Filter by status" className="inline-flex rounded-[var(--radius-control)] border border-[var(--line-strong)] p-0.5">
-          {FILTERS.map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              aria-pressed={filter === f.id}
-              onClick={() => setFilter(f.id)}
-              className={cn(
-                "min-h-11 rounded-[4px] px-3 text-sm font-medium md:min-h-8",
-                filter === f.id ? "bg-[var(--ink)] text-[var(--canvas)]" : "text-[var(--ink-2)] hover:bg-[var(--wash)]",
-              )}
-            >
-              {f.label}
-            </button>
-          ))}
+        <div className="space-y-1.5">
+          <span id="m-status" className="block text-sm leading-tight font-medium">Status</span>
+          <div role="group" aria-labelledby="m-status" className="inline-flex rounded-[var(--radius-control)] border border-[var(--line-strong)] p-0.5">
+            {FILTERS.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                aria-pressed={filter === f.id}
+                onClick={() => setFilter(f.id)}
+                className={cn(
+                  "min-h-11 rounded-[4px] px-3 text-sm font-medium md:min-h-8",
+                  filter === f.id ? "bg-[var(--ink)] text-[var(--canvas)]" : "text-[var(--ink-2)] hover:bg-[var(--wash)]",
+                )}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
