@@ -79,7 +79,7 @@ export default function IncidentsPage() {
                     {i.resolvedAt ? "Resolved" : "Open"}
                   </span>
                   <div className="min-w-0">
-                    <Link href={`/monitors/${i.monitorId}`} className="block truncate text-base font-medium underline-offset-4 hover:underline">
+                    <Link href={`/monitors/${i.monitorId}`} className="block truncate text-base font-medium underline decoration-[var(--line-strong)] underline-offset-4 hover:decoration-current">
                       {names.get(i.monitorId) ?? "Deleted monitor"}
                     </Link>
                     <div className="text-sm text-[var(--ink-2)]">{describeCheckError(i.cause) || "Unknown cause"}</div>

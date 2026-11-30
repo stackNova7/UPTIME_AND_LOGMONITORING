@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Loader2, Mail, Trash2, Webhook } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { IconButton } from "@/components/icon-button";
 import { Input } from "@/components/ui/input";
 import {
   AlertDialog,
@@ -119,7 +120,7 @@ export default function ChannelsPage() {
                 </div>
                 <AlertDialog>
                   <AlertDialogTrigger asChild>
-                    <Button variant="ghost" size="icon" aria-label={`Delete channel ${c.name}`}><Trash2 aria-hidden /></Button>
+                    <IconButton label={`Delete channel ${c.name}`}><Trash2 aria-hidden /></IconButton>
                   </AlertDialogTrigger>
                   <AlertDialogContent>
                     <AlertDialogTitle>Delete {c.name}?</AlertDialogTitle>
