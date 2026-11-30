@@ -151,6 +151,8 @@ That creates `demo@example.com` (password `correct-horse-battery`) with five mon
 
 To send email alerts, set `RESEND_API_KEY` and `RESEND_FROM`. Slack and webhook channels need nothing extra.
 
+To put it on the internet, [DEPLOY.md](DEPLOY.md) covers two ways: a VPS with your own domain and Caddy, or your own computer with a free Tailscale Funnel address and no server or domain (`docker-compose.home.yml`).
+
 ## Develop
 
 ```bash
@@ -221,7 +223,9 @@ Done: the check engine, incidents and alerts, the dashboard, live updates, rollu
 
 The production compose stack (base file, prod override and Caddy) has been built and run end to end locally with `DOMAIN=localhost`: HTTPS through Caddy, first sign-up allowed and the second refused, a real check stored by the worker, log ingest, prefix search, the paging cursor and a `logs` event on the live stream.
 
-Not done yet: a deployed instance on a public domain, and tests use service containers rather than Testcontainers.
+A live instance runs on a home Windows 11 computer behind Tailscale Funnel (`docker-compose.home.yml`), reached over HTTPS from the internet, with sign-ups closed after the owner's account and a real monitor checking. Backup and restore of that stack were tested in Windows PowerShell 5.1.
+
+Not done yet: a deployment on a VPS with its own domain (DEPLOY.md describes it, but it has not been run on a real server), and tests use service containers rather than Testcontainers.
 
 Known limits of the logs feature:
 

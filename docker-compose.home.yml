@@ -1,0 +1,37 @@
+# Run on your own computer and reach it from the internet through Tailscale Funnel, with no
+# server and no domain. Use together with the base file (deploy/home-setup.ps1 writes .env.home):
+#   docker compose -p upm-home -f docker-compose.yml -f docker-compose.home.yml --env-file .env.home up -d --build
+#
+# Only the web app is published, and only on 127.0.0.1:8080, so nothing on your network can reach
+# it directly. `tailscale funnel --bg 8080` gives it a public https address and handles TLS.
+# Postgres, Redis and the API stay on the private Docker network. The project name upm-home keeps
+# its data in its own volumes, apart from a development stack started from the same folder.
+services:
+  postgres:
+    ports: !reset []
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.home}
+  redis:
+    restart: unless-stopped
+  api:
+    ports: !reset []
+    environment:
+      DATABASE_URL: postgres://upm:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.home}@postgres:5432/upm
+      # The address people open, for sign-in cookies and the allowed origin.
+      BETTER_AUTH_URL: ${PUBLIC_URL:?set PUBLIC_URL in .env.home}
+      TRUSTED_ORIGINS: ${PUBLIC_URL}
+      # Only the first account can sign up, and it should be yours.
+      ALLOW_SIGNUP: ${ALLOW_SIGNUP:-false}
+      LOG_INGEST_LIMIT_PER_MINUTE: ${LOG_INGEST_LIMIT_PER_MINUTE:-60000}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_FROM: ${RESEND_FROM:-}
+  worker:
+    environment:
+      DATABASE_URL: postgres://upm:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.home}@postgres:5432/upm
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-14}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_FROM: ${RESEND_FROM:-}
+  web:
+    # !override replaces the base file's 3001:3001 (!reset would only empty the list).
+    ports: !override ["127.0.0.1:8080:3001"]
