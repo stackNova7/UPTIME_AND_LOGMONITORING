@@ -18,10 +18,17 @@ CREATE INDEX log_entries_org_level_ts_idx ON log_entries (organization_id, level
 -- is created and the API counts raw rows.
 -- The hypertable check sits inside the extension check: in one condition, Postgres would resolve
 -- timescaledb_information before testing whether the extension exists, and fail without it.
+-- Continuous aggregates need the Timescale (community) license. Hosts that ship TimescaleDB under
+-- the Apache license only (Render Postgres, some managed services) refuse them, so there the
+-- rollup is skipped like on plain Postgres. (This check was added after the migration first
+-- shipped; databases that already ran it are unaffected, since the rest is unchanged.)
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') THEN
     RAISE NOTICE 'timescaledb is not installed: skipping log_counts_15m';
+  ELSIF current_setting('timescaledb.license', true) IS DISTINCT FROM 'timescale' THEN
+    RAISE NOTICE 'timescaledb runs under the % license, without continuous aggregates: skipping log_counts_15m',
+      current_setting('timescaledb.license', true);
   ELSIF NOT EXISTS (SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'log_entries') THEN
     RAISE NOTICE 'log_entries is not a hypertable: skipping log_counts_15m';
   ELSE
