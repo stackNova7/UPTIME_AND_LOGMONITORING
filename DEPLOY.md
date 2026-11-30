@@ -16,3 +16,56 @@ Tested target: Ubuntu 24.04, 2 GB RAM, Docker Engine with the Compose plugin. Im
 - Package visibility: if GHCR images are private, run `docker login ghcr.io` with a token that has `read:packages`, or make the packages public.
 - Only Caddy publishes ports. Postgres and Redis are not exposed.
 - Single server, single Postgres, no replicas: a reboot means a short gap in checks, not data loss.
+
+# Running it on your own computer (no server, no domain)
+
+`docker-compose.home.yml` runs the whole stack on your own computer, and [Tailscale Funnel](https://tailscale.com/kb/1223/funnel) gives it a permanent public address like `https://my-pc.tail1234.ts.net` with HTTPS, without a domain, a server or an open router port. Tested on Windows 11 with Docker Desktop.
+
+Only the web app is published, and only on `127.0.0.1:8080`, so nothing on your network can reach it directly; Funnel forwards the public address to it. Postgres, Redis and the API stay on the private Docker network, and only the first account can sign up. It runs as the Docker project `upm-home`, with its own data, apart from a development stack started from the same folder.
+
+1. **Tailscale.** Install it from https://tailscale.com/download/windows and sign in (the free Personal plan is enough). In the admin console under **DNS**, turn on **MagicDNS** and **HTTPS Certificates**.
+2. **Configure.** From the repository root:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File deploy\home-setup.ps1
+   ```
+   It writes `.env.home` with this computer's Tailscale address and newly generated secrets, and never overwrites an existing one.
+3. **Start.** The first build takes a few minutes. Migrations run when the API starts.
+   ```powershell
+   docker compose -p upm-home -f docker-compose.yml -f docker-compose.home.yml --env-file .env.home up -d --build
+   ```
+   Check it locally at http://127.0.0.1:8080/login. Signing in there will not work: sign-in only accepts the public address.
+4. **Publish.** `--bg` keeps it on across restarts. If Tailscale says Funnel is not enabled for your tailnet, open the link it prints, approve, and run it again.
+   ```powershell
+   tailscale funnel --bg 8080
+   ```
+   If PowerShell says `tailscale` is not recognized, the window was opened before Tailscale was installed: open a new one, or call it by its full path, `& "C:\Program Files\Tailscale\tailscale.exe" funnel --bg 8080`.
+5. **Sign up.** Open your `https://….ts.net` address and create your account. It is the only one: later sign-ups are refused (`ALLOW_SIGNUP=false` in `.env.home`).
+6. **Keep it running.** In Docker Desktop, turn on *Start Docker Desktop when you sign in*. In Windows power settings, stop the computer sleeping while plugged in. Tailscale runs as a Windows service and remembers the Funnel setting.
+
+Everyday commands, from the repository root. This defines `upm` for the current PowerShell window, so you don't retype the compose options:
+```powershell
+function upm { docker compose -p upm-home -f docker-compose.yml -f docker-compose.home.yml --env-file .env.home @args }
+```
+- **Status and logs:** `upm ps` and `upm logs -f worker`
+- **Update** after `git pull`: `upm up -d --build`
+- **Stop:** `upm down` (data is kept). `tailscale funnel --bg 8080 off` takes the public address down.
+- **Back up:** the dump is written inside the container and copied out, because PowerShell's `>` would save it as UTF-16, which cannot be restored. pg_dump warns about circular foreign keys in TimescaleDB's own tables; that is expected, and the restore below handles it.
+  ```powershell
+  upm exec -T postgres pg_dump -U upm -Fc -f /tmp/upm.dump upm; upm cp postgres:/tmp/upm.dump .\upm-backup.dump
+  ```
+- **Restore** a backup over the current data (it replaces everything). TimescaleDB needs `timescaledb_pre_restore()` before and `timescaledb_post_restore()` after:
+  ```powershell
+  upm stop api worker
+  upm cp .\upm-backup.dump postgres:/tmp/upm.dump
+  upm exec -T postgres psql -U upm -d postgres -c "DROP DATABASE upm WITH (FORCE)" -c "CREATE DATABASE upm"
+  upm exec -T postgres psql -U upm -d upm -c "CREATE EXTENSION IF NOT EXISTS timescaledb" -c "SELECT timescaledb_pre_restore()"
+  upm exec -T postgres pg_restore -U upm -d upm /tmp/upm.dump
+  upm exec -T postgres psql -U upm -d upm -c "SELECT timescaledb_post_restore()"
+  upm start api worker
+  ```
+
+## Notes
+- **Checks only run while this computer is on and online.** If it sleeps or loses its connection, nothing checks your sites and nothing alerts you, including about the monitor itself being down. A VPS (above) avoids that.
+- **Checks come from your home connection**, so a problem with your internet looks like every monitor going down at once.
+- **The public address names this computer and your tailnet.** Funnel addresses get public HTTPS certificates, and certificate logs are public. Anyone who finds the address sees the sign-in page, and sign-ups stay closed after yours.
+- **Monitors can reach your home network.** A monitor can check addresses on your home network (a router page, say), which is useful, and is one more reason the closed sign-up matters.
