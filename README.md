@@ -223,7 +223,9 @@ Done: the check engine, incidents and alerts, the dashboard, live updates, rollu
 
 The production compose stack (base file, prod override and Caddy) has been built and run end to end locally with `DOMAIN=localhost`: HTTPS through Caddy, first sign-up allowed and the second refused, a real check stored by the worker, log ingest, prefix search, the paging cursor and a `logs` event on the live stream.
 
-Not done yet: a deployed instance on a public domain, and tests use service containers rather than Testcontainers.
+A live instance runs on a home Windows 11 computer behind Tailscale Funnel (`docker-compose.home.yml`), reached over HTTPS from the internet, with sign-ups closed after the owner's account and a real monitor checking. Backup and restore of that stack were tested in Windows PowerShell 5.1.
+
+Not done yet: a deployment on a VPS with its own domain (DEPLOY.md describes it, but it has not been run on a real server), and tests use service containers rather than Testcontainers.
 
 Known limits of the logs feature:
 

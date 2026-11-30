@@ -38,6 +38,7 @@ Only the web app is published, and only on `127.0.0.1:8080`, so nothing on your 
    ```powershell
    tailscale funnel --bg 8080
    ```
+   If PowerShell says `tailscale` is not recognized, the window was opened before Tailscale was installed: open a new one, or call it by its full path, `& "C:\Program Files\Tailscale\tailscale.exe" funnel --bg 8080`.
 5. **Sign up.** Open your `https://….ts.net` address and create your account. It is the only one: later sign-ups are refused (`ALLOW_SIGNUP=false` in `.env.home`).
 6. **Keep it running.** In Docker Desktop, turn on *Start Docker Desktop when you sign in*. In Windows power settings, stop the computer sleeping while plugged in. Tailscale runs as a Windows service and remembers the Funnel setting.
 
