@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { AlertCircle, Info, OctagonAlert, Play, Search, TriangleAlert, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { LogTimeline } from "@/components/log-timeline";
 import { EmptyState, ErrorPanel, RowSkeleton } from "@/components/states";
 import { formatClock, formatDateTime, formatTime } from "@/lib/format";
@@ -113,32 +114,38 @@ export default function LogsPage() {
 
       {/* One row only when the content area is wide enough to leave the search box room to type. */}
       <div className="@container mt-6">
-        <div className="grid gap-3 @lg:grid-cols-3 @4xl:grid-cols-[minmax(0,1fr)_180px_200px_auto]">
-          <div className="relative @lg:col-span-full @4xl:col-span-1">
-            <Search aria-hidden className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-[var(--ink-3)]" />
-            <label htmlFor="f-q" className="sr-only">Search logs</label>
-            <Input id="f-q" type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder="Search messages, like card_declined" className="pl-9" autoComplete="off" spellCheck={false} />
+        {/* Visible labels on every filter, so search is recognisable even while typing. */}
+        <div className="grid items-end gap-3 @lg:grid-cols-3 @4xl:grid-cols-[minmax(0,1fr)_180px_200px_auto]">
+          <div className="space-y-1.5 @lg:col-span-full @4xl:col-span-1">
+            <Label htmlFor="f-q">Search</Label>
+            <div className="relative">
+              <Search aria-hidden className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-[var(--ink-3)]" />
+              <Input id="f-q" type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder="card_declined, timeout" className="pl-9" autoComplete="off" spellCheck={false} />
+            </div>
           </div>
-          <div>
-            <label htmlFor="f-service" className="sr-only">Service</label>
+          <div className="space-y-1.5">
+            <Label htmlFor="f-service">Service</Label>
             <select id="f-service" value={service} onChange={(e) => setService(e.target.value)} className={selectClass}>
               <option value="">All services</option>
               {(services.data ?? []).map((s) => <option key={s} value={s}>{s}</option>)}
             </select>
           </div>
-          <div>
-            <label htmlFor="f-level" className="sr-only">Level</label>
+          <div className="space-y-1.5">
+            <Label htmlFor="f-level">Level</Label>
             <select id="f-level" value={level} onChange={(e) => setLevel(e.target.value)} className={selectClass}>
               {LEVEL_FILTERS.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
             </select>
           </div>
-          <div role="group" aria-label="Time window" className="inline-flex rounded-[var(--radius-control)] border border-[var(--line-strong)] p-0.5">
-            {(["24h", "7d"] as const).map((w) => (
-              <button key={w} type="button" aria-pressed={win === w} onClick={() => { setWin(w); setRange(null); }}
-                className={cn("min-h-11 flex-1 rounded-[4px] px-3 text-sm font-medium whitespace-nowrap md:min-h-8", win === w ? "bg-[var(--ink)] text-[var(--canvas)]" : "text-[var(--ink-2)] hover:bg-[var(--wash)]")}>
-                {w === "24h" ? "24 hours" : "7 days"}
-              </button>
-            ))}
+          <div className="space-y-1.5">
+            <span id="f-window" className="block text-sm leading-tight font-medium">Time window</span>
+            <div role="group" aria-labelledby="f-window" className="flex rounded-[var(--radius-control)] border border-[var(--line-strong)] p-0.5">
+              {(["24h", "7d"] as const).map((w) => (
+                <button key={w} type="button" aria-pressed={win === w} onClick={() => { setWin(w); setRange(null); }}
+                  className={cn("min-h-11 flex-1 rounded-[4px] px-3 text-sm font-medium whitespace-nowrap md:min-h-8", win === w ? "bg-[var(--ink)] text-[var(--canvas)]" : "text-[var(--ink-2)] hover:bg-[var(--wash)]")}>
+                  {w === "24h" ? "24 hours" : "7 days"}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </div>

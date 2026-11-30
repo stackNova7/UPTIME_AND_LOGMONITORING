@@ -48,6 +48,7 @@ export function MonitorForm({ monitor }: { monitor?: Monitor }) {
       keyword: monitor?.keyword ?? "",
       failureThreshold: String(monitor?.failureThreshold ?? 3),
       recoveryThreshold: String(monitor?.recoveryThreshold ?? 2),
+      isPublic: monitor?.isPublic ?? false,
     },
     {
       name: (v) => (v.trim() ? undefined : "Enter a name, like Marketing site."),
@@ -57,8 +58,10 @@ export function MonitorForm({ monitor }: { monitor?: Monitor }) {
       failureThreshold: intIn(1, 20, "a number of checks"),
       recoveryThreshold: intIn(1, 20, "a number of checks"),
     },
+    // A new monitor's fields survive a refresh or a wrong click; an edit starts from the saved monitor.
+    { draftKey: editing ? undefined : "upm:draft:new-monitor" },
   );
-  const [isPublic, setIsPublic] = useState(monitor?.isPublic ?? false);
+  const isPublic = form.values.isPublic;
   const [advanced, setAdvanced] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
@@ -89,6 +92,7 @@ export function MonitorForm({ monitor }: { monitor?: Monitor }) {
           ...(isTcp ? {} : { expectedStatus: Number(v.expectedStatus), keyword: v.keyword.trim() || null }),
         },
       });
+      form.clearDraft();
       router.push(`/monitors/${saved.id}`);
     } catch (err) {
       setBusy(false);
@@ -100,7 +104,7 @@ export function MonitorForm({ monitor }: { monitor?: Monitor }) {
     }
   }
 
-  const bind = (name: keyof typeof form.values) => ({
+  const bind = (name: Exclude<keyof typeof form.values, "isPublic">) => ({
     id: `f-${name}`,
     value: form.values[name] as string,
     "aria-invalid": !!form.error(name),
@@ -121,6 +125,12 @@ export function MonitorForm({ monitor }: { monitor?: Monitor }) {
       </p>
 
       <form onSubmit={submit} noValidate className="panel mt-6 space-y-5 p-6">
+        {form.draftRestored && (
+          <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--line-strong)] px-3 py-2 text-sm text-[var(--ink-2)]">
+            Picked up where you left off. These details were kept in this browser.
+            <Button type="button" variant="outline" size="sm" onClick={form.discardDraft}>Start over</Button>
+          </div>
+        )}
         {problem && (
           <p role="alert" className="rounded-[var(--radius-control)] border border-[var(--bad)] px-3 py-2 text-sm text-[var(--bad-text)]">
             {problem}
@@ -148,7 +158,7 @@ export function MonitorForm({ monitor }: { monitor?: Monitor }) {
             <Label htmlFor="f-public">Show on public status page</Label>
             <p className="text-sm text-[var(--ink-2)]">Shows the name and uptime, never the address.</p>
           </div>
-          <Switch id="f-public" checked={isPublic} onCheckedChange={setIsPublic} />
+          <Switch id="f-public" checked={isPublic} onCheckedChange={(on) => form.setValue("isPublic", on)} />
         </div>
 
         <div className="border-t border-[var(--line)] pt-3">
