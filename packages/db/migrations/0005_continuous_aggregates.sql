@@ -4,9 +4,14 @@
 -- over raw rows. Created WITH NO DATA because migrations run inside a transaction; the refresh
 -- policy below fills it (start_offset NULL = from the oldest row) and real-time aggregation
 -- covers anything not yet materialized.
+-- Continuous aggregates also need the Timescale (community) license: a host that ships
+-- TimescaleDB under the Apache license only (Render Postgres, some managed services) refuses
+-- them even when the Toolkit is installed, so the rollup is skipped there too. (This check was
+-- added after the migration first shipped; databases that already ran it are unaffected.)
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb')
+     AND current_setting('timescaledb.license', true) = 'timescale'
      AND EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb_toolkit') THEN
     CREATE EXTENSION IF NOT EXISTS timescaledb_toolkit;
     EXECUTE $v$
@@ -26,6 +31,6 @@ BEGIN
       end_offset => INTERVAL '15 minutes',
       schedule_interval => INTERVAL '15 minutes');
   ELSE
-    RAISE NOTICE 'timescaledb + toolkit not available: skipping check_stats_15m';
+    RAISE NOTICE 'timescaledb (Timescale license) + toolkit not available: skipping check_stats_15m';
   END IF;
 END $$;
