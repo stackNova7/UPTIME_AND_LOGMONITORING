@@ -20,6 +20,8 @@ export interface Monitor {
   recoveryThreshold: number;
   state: "up" | "down";
   createdAt: string;
+  /** Expiry of the HTTPS certificate, read every few hours for https:// monitors; null until read. */
+  certExpiresAt: string | null;
 }
 
 export interface OverviewMonitor extends Monitor {

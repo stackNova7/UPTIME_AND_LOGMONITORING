@@ -5,7 +5,7 @@ import net from "node:net";
 import { fileURLToPath } from "node:url";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { performHttpCheck, performTcpCheck, type CheckTarget } from "./check.js";
+import { performHttpCheck, performTcpCheck, probeCertificate, type CheckTarget } from "./check.js";
 
 let server: http.Server;
 let base: string;
@@ -152,5 +152,47 @@ describe("performTcpCheck", () => {
     expect(r.error).toBeTruthy();
     expect(Date.now() - started).toBeLessThan(1500);
     expect(await performTcpCheck({ url: "tcp://nohost", timeoutMs: 300 })).toMatchObject({ error: "invalid_target" });
+  });
+});
+
+describe("probeCertificate", () => {
+  it("reads the expiry, subject and issuer even of a self-signed certificate", async () => {
+    const dir = fileURLToPath(new URL("../test/fixtures/", import.meta.url));
+    const tls = https.createServer(
+      { key: fs.readFileSync(dir + "key.pem"), cert: fs.readFileSync(dir + "cert.pem") },
+      (_q, res) => void res.end("secure"),
+    );
+    await new Promise<void>((r) => tls.listen(0, "127.0.0.1", r));
+    const port = (tls.address() as AddressInfo).port;
+    try {
+      const info = await probeCertificate(`https://127.0.0.1:${port}/some/path`, 2000);
+      // The fixture is a self-signed localhost certificate valid until 2126.
+      expect(info).toEqual({ expiresAt: new Date("2126-11-05T11:05:44Z"), subject: "localhost", issuer: "localhost" });
+    } finally {
+      await new Promise<void>((r) => tls.close(() => r()));
+    }
+  });
+
+  it("returns null, without throwing, for plain http, a closed port and a bad address", async () => {
+    expect(await probeCertificate(`${base}/ok`, 1000)).toBeNull();
+    const srv = net.createServer();
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const port = (srv.address() as AddressInfo).port;
+    await new Promise<void>((r) => srv.close(() => r()));
+    expect(await probeCertificate(`https://127.0.0.1:${port}/`, 1000)).toBeNull();
+    expect(await probeCertificate("not a url", 1000)).toBeNull();
+  });
+
+  it("gives up at the deadline when the server never finishes the handshake", async () => {
+    const silent = net.createServer(() => {}); // accepts, then says nothing
+    await new Promise<void>((r) => silent.listen(0, "127.0.0.1", r));
+    const port = (silent.address() as AddressInfo).port;
+    const started = Date.now();
+    try {
+      expect(await probeCertificate(`https://127.0.0.1:${port}/`, 300)).toBeNull();
+      expect(Date.now() - started).toBeLessThan(1500);
+    } finally {
+      silent.close();
+    }
   });
 });

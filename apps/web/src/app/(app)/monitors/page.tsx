@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { ChevronRight, Plus, Search, X } from "lucide-react";
+import { ChevronRight, Plus, Search, ShieldAlert, X } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -10,7 +10,7 @@ import { PulseTape } from "@/components/pulse-tape";
 import { StatusLabel } from "@/components/status-label";
 import { EmptyState, ErrorPanel, RowSkeleton } from "@/components/states";
 import { useApi } from "@/lib/use-api";
-import { formatMs, formatPct, intervalLabel, relativeTime } from "@/lib/format";
+import { certificateStatus, formatMs, formatPct, intervalLabel, relativeTime } from "@/lib/format";
 import { viewState, type MonitorView, type OverviewMonitor } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -154,6 +154,7 @@ export default function MonitorsPage() {
 
 function MonitorRow({ m }: { m: OverviewMonitor }) {
   const view = viewState(m);
+  const cert = m.type === "http" ? certificateStatus(m.certExpiresAt) : null;
   return (
     <div role="row" className={cn("row-link relative border-t border-[var(--line)] px-4 py-3 first:border-t-0", GRID)}>
       <div role="cell" className="mb-1 @3xl:mb-0">
@@ -169,6 +170,11 @@ function MonitorRow({ m }: { m: OverviewMonitor }) {
         <div className="truncate text-sm text-[var(--ink-2)]">
           {m.url.replace(/^https?:\/\//, "")}
         </div>
+        {cert && cert.tone !== "ok" && (
+          <div className={cn("inline-flex items-center gap-1 text-xs font-medium", cert.tone === "warn" ? "text-[var(--warn-text)]" : "text-[var(--bad-text)]")} title={`${cert.text} (${cert.date})`}>
+            <ShieldAlert aria-hidden className="size-3.5" /> {cert.text}
+          </div>
+        )}
         <div className="text-xs text-[var(--ink-3)]">
           Every {intervalLabel(m.intervalSeconds).toLowerCase()}, checked {relativeTime(m.lastCheckedAt)}
         </div>

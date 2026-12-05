@@ -67,3 +67,29 @@ export function describeCheckError(code: string | null | undefined): string {
   };
   return map[code] ?? code;
 }
+
+/** Matches the worker's first warning (CERT_WARN_DAYS, default 14) and its last one (3 days). */
+export const CERT_WARN_DAYS = 14;
+const CERT_FINAL_DAYS = 3;
+
+/**
+ * An HTTPS certificate's expiry in words, with how worried to be: "ok", "warn" inside the warning
+ * window, "bad" in its last days or once expired. Null when there is nothing to show.
+ */
+export function certificateStatus(
+  expiresAt: string | null | undefined,
+  now = Date.now(),
+): { text: string; short: string; tone: "ok" | "warn" | "bad"; date: string } | null {
+  if (!expiresAt) return null;
+  const t = new Date(expiresAt).getTime();
+  if (Number.isNaN(t)) return null;
+  const days = Math.floor((t - now) / 86_400_000);
+  const date = new Date(t).toLocaleDateString("en", { month: "short", day: "numeric", year: "numeric" });
+  const tone = days <= CERT_FINAL_DAYS ? "bad" : days <= CERT_WARN_DAYS ? "warn" : "ok";
+  if (days < 0) {
+    const ago = -days;
+    return { text: `Certificate expired ${ago} ${ago === 1 ? "day" : "days"} ago`, short: "Cert expired", tone, date };
+  }
+  if (days === 0) return { text: "Certificate expires today", short: "Cert expires today", tone, date };
+  return { text: `Certificate expires in ${days} ${days === 1 ? "day" : "days"}`, short: `Cert ${days} d`, tone, date };
+}

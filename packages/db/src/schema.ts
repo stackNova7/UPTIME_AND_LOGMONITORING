@@ -115,6 +115,12 @@ export const monitors = pgTable(
     consecutiveSuccesses: integer("consecutive_successes").notNull().default(0),
     nextRunAt: timestamp("next_run_at", { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    // HTTPS certificate (migration 0010): its expiry, when it was last read, and which
+    // certificate and stage of warning was last alerted.
+    certExpiresAt: timestamp("cert_expires_at", { withTimezone: true }),
+    certCheckedAt: timestamp("cert_checked_at", { withTimezone: true }),
+    certAlertedExpiry: timestamp("cert_alerted_expiry", { withTimezone: true }),
+    certAlertedLevel: integer("cert_alerted_level"),
   },
   (t) => [
     index("monitors_org_idx").on(t.organizationId),
@@ -176,18 +182,28 @@ export const notificationChannels = pgTable(
   (t) => [index("notification_channels_org_idx").on(t.organizationId)],
 );
 
-export interface NotificationPayload {
+/** A monitor went down, is still down, or recovered. Unchanged since alerts were added. */
+export interface IncidentNotification {
   kind: "opened" | "reminder" | "resolved";
   monitor: { id: string; name: string; url: string };
   incident: { id: string; startedAt: string; resolvedAt: string | null; cause: string | null };
   reminderNumber?: number;
 }
 
+/** An https:// monitor's certificate expires soon (or already has). The site may well be up. */
+export interface CertificateNotification {
+  kind: "cert_expiring";
+  monitor: { id: string; name: string; url: string };
+  certificate: { expiresAt: string; daysLeft: number; subject: string | null; issuer: string | null };
+}
+
+export type NotificationPayload = IncidentNotification | CertificateNotification;
+
 export const notificationOutbox = pgTable("notification_outbox", {
   id: uuid("id").primaryKey().defaultRandom(),
-  incidentId: uuid("incident_id")
-    .notNull()
-    .references(() => incidents.id, { onDelete: "cascade" }),
+  // Set for incident alerts; certificate alerts point at the monitor instead (migration 0010).
+  incidentId: uuid("incident_id").references(() => incidents.id, { onDelete: "cascade" }),
+  monitorId: uuid("monitor_id").references(() => monitors.id, { onDelete: "cascade" }),
   channelId: uuid("channel_id")
     .notNull()
     .references(() => notificationChannels.id, { onDelete: "cascade" }),

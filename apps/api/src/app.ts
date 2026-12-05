@@ -210,6 +210,11 @@ export function buildApp(db: Db, auth: Auth, opts: AppOptions = {}): FastifyInst
         if (body.url !== undefined || body.type !== undefined || body.intervalSeconds !== undefined || body.isActive === true) {
           update.nextRunAt = new Date();
         }
+        // A new address may present a different certificate: forget the old reading, so the next
+        // check reads it and a warning already sent for the old one does not hide a new one.
+        if (body.url !== undefined) {
+          Object.assign(update, { certExpiresAt: null, certCheckedAt: null, certAlertedExpiry: null, certAlertedLevel: null });
+        }
         const [m] = await db
           .update(monitors)
           .set(update)

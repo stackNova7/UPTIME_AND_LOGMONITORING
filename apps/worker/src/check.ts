@@ -1,4 +1,5 @@
 import net from "node:net";
+import tls from "node:tls";
 
 export interface CheckTarget {
   url: string;
@@ -92,6 +93,65 @@ export async function performHttpCheck(
   } catch (err) {
     return { status: "down", responseTimeMs: elapsed(), statusCode: null, error: classifyError(err) };
   }
+}
+
+export interface CertificateInfo {
+  expiresAt: Date;
+  /** Common name the certificate was issued to, e.g. example.com. */
+  subject: string | null;
+  /** Organization (or common name) of the issuer, e.g. Let's Encrypt. */
+  issuer: string | null;
+}
+
+const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) ?? null;
+
+/**
+ * Reads the certificate an https:// address presents, with its own short connection: fetch does
+ * not expose it. Verification is off here on purpose, so an expired or self-signed certificate can
+ * still be read and reported; whether the site is reachable and trusted is the HTTP check's job.
+ * Resolves null for anything that is not https or cannot be read, and never throws.
+ */
+export function probeCertificate(url: string, timeoutMs: number): Promise<CertificateInfo | null> {
+  let host: string;
+  let port: number;
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "https:") return Promise.resolve(null);
+    host = u.hostname.replace(/^\[|\]$/g, "");
+    port = Number(u.port || 443);
+  } catch {
+    return Promise.resolve(null);
+  }
+
+  return new Promise((resolve) => {
+    const socket = tls.connect({
+      host,
+      port,
+      // SNI picks the right certificate on shared hosts; it is not allowed for IP addresses.
+      ...(net.isIP(host) ? {} : { servername: host }),
+      rejectUnauthorized: false,
+      ALPNProtocols: ["http/1.1"],
+    });
+    let settled = false;
+    const finish = (info: CertificateInfo | null) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(info);
+    };
+    socket.setTimeout(timeoutMs, () => finish(null));
+    socket.once("error", () => finish(null));
+    socket.once("secureConnect", () => {
+      const cert = socket.getPeerCertificate();
+      const expires = cert?.valid_to ? Date.parse(cert.valid_to) : NaN;
+      if (Number.isNaN(expires)) return finish(null);
+      finish({
+        expiresAt: new Date(expires),
+        subject: first(cert.subject?.CN),
+        issuer: first(cert.issuer?.O) ?? first(cert.issuer?.CN),
+      });
+    });
+  });
 }
 
 /** TCP check: up if a connection to host:port opens within the timeout. url is tcp://host:port. */
