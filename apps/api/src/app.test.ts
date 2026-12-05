@@ -34,6 +34,27 @@ d("API (real Postgres)", () => {
     return cookies;
   }
 
+  it("reports health publicly, and flags monitors the scheduler has left overdue", async () => {
+    // Other tests leave monitors behind that nothing schedules here; push them out of the way.
+    await db.execute(sql`UPDATE monitors SET next_run_at = now() + interval '1 hour' WHERE next_run_at < now()`);
+    const healthy = await app.inject({ method: "GET", url: "/api/health" });
+    expect(healthy.statusCode).toBe(200);
+    expect(healthy.json()).toEqual({ ok: true });
+    expect(healthy.headers["cache-control"]).toBe("no-store");
+
+    const cookie = await signUp(`health-${Date.now()}@example.com`);
+    const m = (await app.inject({ method: "POST", url: "/api/monitors", headers: { cookie }, payload: { name: "late", url: "https://example.com" } })).json();
+    await db.execute(sql`UPDATE monitors SET next_run_at = now() - interval '10 minutes' WHERE id = ${m.id}`);
+    const stuck = await app.inject({ method: "GET", url: "/api/health" });
+    expect(stuck.statusCode).toBe(503);
+    expect(stuck.json()).toEqual({ ok: false, reason: "scheduler" });
+
+    // A paused monitor is never scheduled, so it is not overdue.
+    await app.inject({ method: "PATCH", url: `/api/monitors/${m.id}`, headers: { cookie }, payload: { isActive: false } });
+    await db.execute(sql`UPDATE monitors SET next_run_at = now() - interval '10 minutes' WHERE id = ${m.id}`);
+    expect((await app.inject({ method: "GET", url: "/api/health" })).statusCode).toBe(200);
+  });
+
   it("rejects unauthenticated requests", async () => {
     expect((await app.inject({ method: "GET", url: "/api/monitors" })).statusCode).toBe(401);
   });

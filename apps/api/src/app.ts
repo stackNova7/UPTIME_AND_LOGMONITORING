@@ -81,6 +81,26 @@ export function buildApp(db: Db, auth: Auth, opts: AppOptions = {}): FastifyInst
 
   app.get("/health", async () => ({ ok: true }));
 
+  /**
+   * End-to-end health for an outside watcher (DEPLOY.md, .github/workflows/home-watch.yml).
+   * Public, and it says only "ok" or which part failed. It sits under /api so the web app proxies
+   * it: a 200 from the public address means the tunnel, the web app, the API and the database all
+   * answer. "scheduler" means an active monitor is more than 5 minutes overdue, so the worker has
+   * stopped scheduling checks and nothing is being watched.
+   */
+  app.get("/api/health", async (_req, reply) => {
+    reply.header("cache-control", "no-store");
+    let overdue: boolean;
+    try {
+      const { rows } = await db.execute<{ overdue: boolean }>(sql`
+        SELECT EXISTS (SELECT 1 FROM monitors WHERE is_active AND next_run_at < now() - interval '5 minutes') AS overdue`);
+      overdue = Boolean(rows[0]?.overdue);
+    } catch {
+      return reply.status(503).send({ ok: false, reason: "database" });
+    }
+    return overdue ? reply.status(503).send({ ok: false, reason: "scheduler" }) : { ok: true };
+  });
+
   // Better Auth owns everything under /api/auth/*.
   app.route({
     method: ["GET", "POST"],
