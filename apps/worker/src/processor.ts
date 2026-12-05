@@ -1,6 +1,7 @@
 import { checkResults, eq, monitors, type Db } from "@upm/db";
 import { recordOutcome, type IncidentOptions } from "./incidents.js";
 import { performHttpCheck, performTcpCheck, type CheckOutcome } from "./check.js";
+import { checkCertificate, type CertificateOptions } from "./cert.js";
 
 export type Checker = (m: typeof monitors.$inferSelect) => Promise<CheckOutcome>;
 
@@ -44,6 +45,7 @@ export async function processCheck(
   checker: Checker = defaultChecker,
   incidentOpts: IncidentOptions = {},
   publish?: LivePublisher,
+  certOpts: CertificateOptions = {},
 ): Promise<boolean> {
   const [monitor] = await db.select().from(monitors).where(eq(monitors.id, job.monitorId));
   if (!monitor || !monitor.isActive) return false;
@@ -80,6 +82,13 @@ export async function processCheck(
       } catch (err) {
         console.error("live publish failed", err);
       }
+    }
+    // Certificate expiry rides along with checks, at most every few hours per monitor. It never
+    // changes the check's result: a failure here is logged, and the next stale reading retries.
+    try {
+      await checkCertificate(db, monitor, certOpts);
+    } catch (err) {
+      console.error("certificate check failed", err);
     }
   }
   return true;

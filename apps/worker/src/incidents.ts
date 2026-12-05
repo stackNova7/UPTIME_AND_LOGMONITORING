@@ -7,7 +7,7 @@ import {
   notificationChannels,
   notificationOutbox,
   type Db,
-  type NotificationPayload,
+  type IncidentNotification,
 } from "@upm/db";
 
 export interface IncidentOptions {
@@ -55,14 +55,14 @@ export async function recordOutcome(
 
     const queue = async (
       incident: typeof incidents.$inferSelect,
-      kind: NotificationPayload["kind"],
+      kind: IncidentNotification["kind"],
       reminderNumber?: number,
     ) => {
       const channels = await tx
         .select()
         .from(notificationChannels)
         .where(and(eq(notificationChannels.organizationId, m.organizationId), eq(notificationChannels.isActive, true)));
-      const payload: NotificationPayload = {
+      const payload: IncidentNotification = {
         kind,
         monitor: { id: m.id, name: m.name, url: m.url },
         incident: {

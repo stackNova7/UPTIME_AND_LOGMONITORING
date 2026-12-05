@@ -21,6 +21,7 @@ const ATTEMPTS = 3;
 const lockDuration = intFromEnv("LOCK_DURATION_MS", 30_000, 100, 600_000);
 const stalledInterval = intFromEnv("STALLED_INTERVAL_MS", 30_000, 100, 600_000);
 const logDays = intFromEnv("LOG_RETENTION_DAYS", 14, 1, 3650);
+const certWarnDays = intFromEnv("CERT_WARN_DAYS", 14, 1, 90);
 
 const { db, pool } = createDb(databaseUrl);
 await runMigrations(pool);
@@ -93,8 +94,13 @@ if (role === "all" || role === "scheduler") {
 
 if (role === "all" || role === "worker") {
   worker = new Worker(QUEUE, (job) =>
-    processCheck(db, job.data, undefined, {}, (orgId, event) =>
-      connection.publish(`live:${orgId}`, JSON.stringify(event)),
+    processCheck(
+      db,
+      job.data,
+      undefined,
+      {},
+      (orgId, event) => connection.publish(`live:${orgId}`, JSON.stringify(event)),
+      { warnDays: certWarnDays },
     ), {
     connection: connection.duplicate(),
     concurrency,

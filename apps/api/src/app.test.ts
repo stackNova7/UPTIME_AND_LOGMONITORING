@@ -250,6 +250,25 @@ d("API (real Postgres)", () => {
     expect((await app.inject({ method: "DELETE", url: `/api/monitors/${id}`, headers: { cookie: b } })).statusCode).toBe(404);
     expect((await app.inject({ method: "GET", url: "/api/monitors", headers: { cookie: b } })).json()).toEqual([]);
   });
+  it("shows the certificate expiry, and forgets it when the address changes", async () => {
+    const cookie = await signUp(`cert-${Date.now()}@example.com`);
+    const m = (await app.inject({ method: "POST", url: "/api/monitors", headers: { cookie }, payload: { name: "shop", url: "https://shop.example" } })).json();
+    expect(m.certExpiresAt).toBeNull();
+    const expires = "2027-03-01T00:00:00.000Z";
+    await db.execute(sql`
+      UPDATE monitors SET cert_expires_at = ${expires}, cert_checked_at = now(), cert_alerted_expiry = ${expires}, cert_alerted_level = 14
+      WHERE id = ${m.id}`);
+    expect((await app.inject({ method: "GET", url: `/api/monitors/${m.id}`, headers: { cookie } })).json().certExpiresAt).toBe(expires);
+
+    await app.inject({ method: "PATCH", url: `/api/monitors/${m.id}`, headers: { cookie }, payload: { name: "renamed" } });
+    expect((await app.inject({ method: "GET", url: `/api/monitors/${m.id}`, headers: { cookie } })).json().certExpiresAt).toBe(expires);
+
+    await app.inject({ method: "PATCH", url: `/api/monitors/${m.id}`, headers: { cookie }, payload: { url: "https://shop2.example" } });
+    const { rows } = await db.execute<Record<string, unknown>>(sql`
+      SELECT cert_expires_at, cert_checked_at, cert_alerted_expiry, cert_alerted_level FROM monitors WHERE id = ${m.id}`);
+    expect(rows[0]).toEqual({ cert_expires_at: null, cert_checked_at: null, cert_alerted_expiry: null, cert_alerted_level: null });
+  });
+
   it("checks a monitor right away after its target, interval or pause changes, and not after a rename", async () => {
     const cookie = await signUp(`resched-${Date.now()}@example.com`);
     const m = (await app.inject({ method: "POST", url: "/api/monitors", headers: { cookie }, payload: { name: "slow", url: "https://example.com", intervalSeconds: 3600 } })).json();

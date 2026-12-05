@@ -20,8 +20,26 @@ function duration(ms: number): string {
   return `${h} h ${mins % 60} min`;
 }
 
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
 export function formatMessage(p: NotificationPayload): { subject: string; text: string } {
-  const { monitor, incident } = p;
+  const { monitor } = p;
+  if (p.kind === "cert_expiring") {
+    const { expiresAt, daysLeft, issuer } = p.certificate;
+    const when = new Date(expiresAt).toISOString().slice(0, 10);
+    const details = `URL: ${monitor.url}\nExpires: ${when}${issuer ? `\nIssued by: ${issuer}` : ""}\nRenew it before then, or visitors will see a security warning and the check will fail.`;
+    if (daysLeft < 0) {
+      return {
+        subject: `[CERT EXPIRED] ${monitor.name}`,
+        text: `The HTTPS certificate for ${monitor.name} expired ${plural(-daysLeft, "day")} ago.\n${details}`,
+      };
+    }
+    return {
+      subject: `[CERT] ${monitor.name} certificate expires in ${plural(daysLeft, "day")}`,
+      text: `The HTTPS certificate for ${monitor.name} expires in ${plural(daysLeft, "day")}.\n${details}`,
+    };
+  }
+  const { incident } = p;
   const started = new Date(incident.startedAt);
   const cause = incident.cause ?? "unknown";
   switch (p.kind) {

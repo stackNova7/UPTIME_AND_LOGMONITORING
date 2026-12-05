@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useState } from "react";
-import { ChevronLeft, ExternalLink, Pause, Pencil, Play, Trash2 } from "lucide-react";
+import { ChevronLeft, ExternalLink, Pause, Pencil, Play, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
@@ -24,6 +24,7 @@ import { api, describeError } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 import { useDocumentTitle } from "@/lib/use-document-title";
 import {
+  certificateStatus,
   describeCheckError,
   formatDateTime,
   formatDuration,
@@ -71,6 +72,7 @@ export default function MonitorDetailPage() {
   }
 
   const view = viewState({ ...m, lastCheckedAt: results.data?.[0]?.checkedAt ?? null });
+  const cert = m.type === "http" ? certificateStatus(m.certExpiresAt) : null;
   const windowMs = WINDOWS.find((w) => w.id === win)!.ms;
 
   async function patch(body: Partial<Pick<Monitor, "isActive" | "isPublic">>) {
@@ -113,6 +115,17 @@ export default function MonitorDetailPage() {
               <span className="text-sm text-[var(--ink-2)]">{m.url.replace(/^tcp:\/\//, "")}</span>
             )}
             <span className="text-sm text-[var(--ink-2)]">Checked every {intervalLabel(m.intervalSeconds).toLowerCase()}</span>
+            {cert && (
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1.5 text-sm",
+                  cert.tone === "ok" ? "text-[var(--ink-2)]" : cert.tone === "warn" ? "font-medium text-[var(--warn-text)]" : "font-medium text-[var(--bad-text)]",
+                )}
+              >
+                {cert.tone === "ok" ? <ShieldCheck aria-hidden className="size-4" /> : <ShieldAlert aria-hidden className="size-4" />}
+                {cert.text} ({cert.date})
+              </span>
+            )}
           </div>
         </div>
         <div className="flex flex-wrap gap-2">

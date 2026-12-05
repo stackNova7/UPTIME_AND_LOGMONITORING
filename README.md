@@ -9,6 +9,7 @@ A self-hosted uptime and log monitor. It checks your websites and ports on a sch
 ## What it does
 
 - HTTP checks (expected status, optional keyword) and TCP port checks, every 30 seconds to 1 hour.
+- HTTPS certificate expiry for `https://` monitors: shown on the monitor, flagged in the list when it is close, and alerted 14 days ahead (`CERT_WARN_DAYS`) and again 3 days ahead.
 - Incidents with a flap guard: a monitor goes down after N consecutive failures (default 3) and recovers after M passes (default 2), so one blip never pages anyone.
 - Alerts through an outbox with retries: Slack, generic webhook, Resend email. Reminders every hour, at most 3 per incident.
 - Log ingestion with hashed API keys and a per-organization rate limit, prefix full-text search, filters by service, level and time, a live tail, and a timeline that shows log volume with incidents shaded behind it.
@@ -41,6 +42,14 @@ The decisions worth knowing about:
 - **Incident state is serialised per monitor.** The monitor row is locked `FOR UPDATE` while the outcome is applied, and a partial unique index allows only one open incident per monitor.
 - **Percentiles come from successful checks only**, because a timed-out check has no meaningful latency. For 7 and 30 day charts a Timescale continuous aggregate stores mergeable uddsketches (about 1% error); without TimescaleDB under the Timescale license and its Toolkit, the API falls back to exact queries on raw rows.
 - **Live updates use Server-Sent Events**, not WebSocket. The data only flows one way, and SSE works with the cookie session and the Next proxy as is. The dashboard refetches on each event and keeps polling as a fallback.
+
+## Certificates
+
+For every `https://` monitor the worker also reads the certificate the site presents, at most every 6 hours, over a short TLS connection of its own (fetch does not expose it). It reads it with verification off, so an expired or self-signed certificate is still read and reported; whether the site is reachable and trusted stays the check's job.
+
+- The expiry shows on the monitor page (grey, amber inside the warning window, red in the last 3 days or once expired), and the monitors list flags the ones that need attention.
+- An alert goes to every active channel when the certificate comes within `CERT_WARN_DAYS` (default 14) of expiring, and once more 3 days before. Each goes out once per certificate, even with several workers, and a renewed certificate starts over. These alerts are about the monitor, not an incident: the site may well be up.
+- Changing a monitor's address forgets the old reading, so the new site is read on its next check.
 
 ## Logs
 
@@ -187,6 +196,7 @@ Without `DATABASE_URL` and `REDIS_URL` the integration tests are skipped. On pla
 | `API_URL` | web | Where `/api/*` is proxied. Baked in at build time, so it is a build argument in Docker |
 | `RESEND_API_KEY`, `RESEND_FROM` | worker | Email alerts |
 | `LOG_RETENTION_DAYS` | worker | How long logs are kept (default 14) |
+| `CERT_WARN_DAYS` | worker | First certificate expiry warning this many days ahead (default 14, 1 to 90); the last one comes 3 days ahead |
 | `WORKER_ROLE`, `WORKER_CONCURRENCY`, `SCHEDULER_TICK_MS`, `QUEUE_NAME` | worker | Scaling and tuning |
 
 Numeric settings are checked at startup: a value that is not a whole number in range (`SCHEDULER_TICK_MS=1s`, say) stops the process with the variable's name instead of running with `NaN`. On any address other than localhost the API also refuses to start with the example `BETTER_AUTH_SECRET` or one shorter than 32 characters.
@@ -207,7 +217,7 @@ All `/api` routes except auth, the health check and the public status page need 
 | GET | `/api/overview` | Monitors with last 60 checks, 24h uptime, open incident |
 | GET | `/api/incidents?open=&monitorId=` | |
 | POST | `/api/incidents/:id/acknowledge` | |
-| GET, POST, DELETE | `/api/channels`, `/api/channels/:id` | Slack and webhook URLs must be https |
+| GET, POST, DELETE | `/api/channels`, `/api/channels/:id` | Slack and webhook URLs must be https. Webhooks receive the alert as JSON: `kind` is `opened`, `reminder` or `resolved` with an `incident`, or `cert_expiring` with a `certificate` (`expiresAt`, `daysLeft`, `subject`, `issuer`) |
 | GET, POST, DELETE | `/api/api-keys`, `/api/api-keys/:id` | Create returns the key once; delete revokes |
 | POST | `/api/logs` | Ingest. Authenticated by `Authorization: Bearer <API key>`, not by session |
 | GET | `/api/logs?q=&service=&level=&from=&to=&before=&limit=` | Search, newest first. `level` is a comma list; `before` is the `nextBefore` cursor of the previous page. The first page also returns `tailAfter` |
