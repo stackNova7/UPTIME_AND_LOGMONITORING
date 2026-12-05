@@ -215,7 +215,8 @@ All `/api` routes except auth, the health check and the public status page need 
 | GET | `/api/logs/services`, `/api/logs/timeline?window=24h\|7d` | Filter values; volume per bucket plus incidents |
 | GET | `/api/stream` | Server-Sent Events: `check` events with live results, `logs` events when new logs are stored |
 | GET | `/api/public/status/:slug` | No auth; names and state only |
-| GET | `/health` | |
+| GET | `/health` | Liveness of the API process |
+| GET | `/api/health` | Public. 200 `{ ok: true }`, or 503 with `reason` `database` or `scheduler` (an active monitor more than 5 minutes overdue). Used by the home watcher in DEPLOY.md |
 
 ## Status and limits
 

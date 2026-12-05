@@ -64,8 +64,21 @@ function upm { docker compose -p upm-home -f docker-compose.yml -f docker-compos
   upm start api worker
   ```
 
+## Get told when it goes down
+
+The monitor cannot report its own outage, so the repository watches it from outside. `.github/workflows/home-watch.yml` runs on GitHub every 5 minutes and asks your public address for `/api/health`, trying three times, 20 s apart. That endpoint answers 200 only when the whole path works: Funnel, the web app, the API and the database. It answers 503 if the database is unreachable, or if the worker has stopped scheduling checks (an active monitor more than 5 minutes overdue).
+
+While the check fails, the workflow keeps one issue labelled `home-down` open in the repository and assigned to you. GitHub emails you when it opens, and again when the workflow comments and closes it after the server is back: one email per outage, not one every 5 minutes. The issue never contains your address.
+
+To turn it on, once this workflow is on the default branch:
+1. In the repository on GitHub, open **Settings → Secrets and variables → Actions → New repository secret**. Name it `HOME_MONITOR_URL`, with your `https://….ts.net` address (nothing after it) as the value. A secret keeps the address out of the public code and the logs.
+2. Under **Actions → Watch home server**, click **Run workflow** once, and check that the run says `Health check: HTTP 200`.
+3. Make sure GitHub can email you: **Settings → Notifications** (your account) with email on for *Participating*.
+
+Without the secret the workflow does nothing, so forks and copies stay quiet. Limits: GitHub starts scheduled runs on a best-effort basis, so an alert can come several minutes after the outage began, and in a public repository it pauses scheduled workflows after 60 days without commits (it emails you first; re-enable it under Actions).
+
 ## Notes
-- **Checks only run while this computer is on and online.** If it sleeps or loses its connection, nothing checks your sites and nothing alerts you, including about the monitor itself being down. A VPS (above) avoids that.
+- **Checks only run while this computer is on and online.** If it sleeps or loses its connection, nothing checks your sites. The watcher above tells you when that happens; a VPS avoids it.
 - **Checks come from your home connection**, so a problem with your internet looks like every monitor going down at once.
 - **The public address names this computer and your tailnet.** Funnel addresses get public HTTPS certificates, and certificate logs are public. Anyone who finds the address sees the sign-in page, and sign-ups stay closed after yours.
 - **Monitors can reach your home network.** A monitor can check addresses on your home network (a router page, say), which is useful, and is one more reason the closed sign-up matters.

@@ -1,0 +1,73 @@
+name: Watch home server
+
+# Checks the home deployment (DEPLOY.md, "Running it on your own computer") from outside, every
+# 5 minutes: the monitor cannot report its own outage. While /api/health fails, one issue labelled
+# home-down stays open and assigned to the owner, so GitHub emails them once when it goes down and
+# once when it is back. Does nothing until the repository secret HOME_MONITOR_URL is set.
+#
+# GitHub runs scheduled workflows on a best-effort basis: a run can start several minutes late,
+# and in a public repository they pause after 60 days without commits (GitHub emails first).
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: home-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: deploy
+
+      - name: Check /api/health (three tries, 20 s apart)
+        id: probe
+        env:
+          HOME_MONITOR_URL: ${{ secrets.HOME_MONITOR_URL }}
+        run: |
+          if [ -z "$HOME_MONITOR_URL" ]; then
+            echo "HOME_MONITOR_URL is not set, so there is nothing to watch."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+          status=000
+          for attempt in 1 2 3; do
+            rm -f body.json
+            status=$(curl -s -o body.json -w '%{http_code}' --max-time 20 "${HOME_MONITOR_URL%/}/api/health") || status=000
+            [ "$status" = 200 ] && break
+            [ "$attempt" = 3 ] || sleep 20
+          done
+          # Only a short lowercase word is taken from the answer ("database", "scheduler").
+          reason=$(grep -o '"reason":"[a-z]\{1,20\}"' body.json 2>/dev/null | head -1 | cut -d'"' -f4 || true)
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+          echo "Health check: HTTP $status $reason"
+
+      - name: Open or close the outage issue
+        if: steps.probe.outputs.configured == 'true'
+        uses: actions/github-script@v7
+        env:
+          STATUS: ${{ steps.probe.outputs.status }}
+          REASON: ${{ steps.probe.outputs.reason }}
+        with:
+          script: |
+            const { recordHomeState } = await import(`${process.env.GITHUB_WORKSPACE}/deploy/home-watch.mjs`);
+            const result = await recordHomeState({
+              github,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              assignee: context.repo.owner,
+              probe: { status: process.env.STATUS, reason: process.env.REASON },
+            });
+            core.info(`Home server: ${result}`);
