@@ -167,12 +167,14 @@ To put it on the internet, [DEPLOY.md](DEPLOY.md) covers two ways: a VPS with yo
 ```bash
 pnpm install
 pnpm lint && pnpm build && pnpm typecheck
-DATABASE_URL=postgres://upm:upm@localhost:5432/upm REDIS_URL=redis://localhost:6379 pnpm test
+pnpm test
 ```
+
+With Docker running, `pnpm test` needs no setup: a global setup (`test/databases.ts`) starts a throwaway TimescaleDB (`timescale/timescaledb-ha:pg17`, the image CI and the compose files use) and Redis with [Testcontainers](https://node.testcontainers.org), and removes them when the run ends. Starting them takes about half a minute. To use your own servers instead, set `DATABASE_URL` and `REDIS_URL` (CI does, with its service containers); only a missing one is started. Without Docker, or with `UPM_TEST_CONTAINERS=0`, nothing is started and the integration tests skip, while the unit tests still run.
 
 Run the services separately with `pnpm --filter @upm/api dev`, `pnpm --filter @upm/worker dev` and `pnpm --filter @upm/web dev` (web on port 3001).
 
-Without `DATABASE_URL` and `REDIS_URL` the integration tests are skipped. On plain Postgres the Timescale migrations leave `check_results` as a regular table and skip the rollups. On TimescaleDB under the Apache license only (Render Postgres and some other managed hosts) the tables still become hypertables, but the rollups are skipped, because continuous aggregates need the Timescale license. The full test suite passes on all three; CI runs on the `timescaledb-ha` image and asserts the hypertable and the rollup exist and agree with the raw data.
+On plain Postgres the Timescale migrations leave `check_results` as a regular table and skip the rollups. On TimescaleDB under the Apache license only (Render Postgres and some other managed hosts) the tables still become hypertables, but the rollups are skipped, because continuous aggregates need the Timescale license. The full test suite passes on all three; CI runs on the `timescaledb-ha` image and asserts the hypertable and the rollup exist and agree with the raw data.
 
 ### Layout
 
@@ -236,7 +238,7 @@ The production compose stack (base file, prod override and Caddy) has been built
 
 A live instance runs on a home Windows 11 computer behind Tailscale Funnel (`docker-compose.home.yml`), reached over HTTPS from the internet, with sign-ups closed after the owner's account and a real monitor checking. Backup and restore of that stack were tested in Windows PowerShell 5.1.
 
-Not done yet: a deployment on a VPS with its own domain (DEPLOY.md describes it, but it has not been run on a real server), and tests use service containers rather than Testcontainers.
+Not done yet: a deployment on a VPS with its own domain (DEPLOY.md describes it, but it has not been run on a real server).
 
 Known limits of the logs feature:
 
