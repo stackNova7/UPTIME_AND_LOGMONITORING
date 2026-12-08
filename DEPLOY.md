@@ -40,7 +40,14 @@ Only the web app is published, and only on `127.0.0.1:8080`, so nothing on your 
    ```
    If PowerShell says `tailscale` is not recognized, the window was opened before Tailscale was installed: open a new one, or call it by its full path, `& "C:\Program Files\Tailscale\tailscale.exe" funnel --bg 8080`.
 5. **Sign up.** Open your `https://….ts.net` address and create your account. It is the only one: later sign-ups are refused (`ALLOW_SIGNUP=false` in `.env.home`).
-6. **Keep it running.** In Docker Desktop, turn on *Start Docker Desktop when you sign in*. In Windows power settings, stop the computer sleeping while plugged in. Tailscale runs as a Windows service and remembers the Funnel setting.
+6. **Keep it running.** Both outages this deployment has had came from these settings: once the laptop went to sleep, once Docker did not come back after a restart.
+   - Never sleep or hibernate while plugged in (battery behaviour is unchanged):
+     ```powershell
+     powercfg /change standby-timeout-ac 0; powercfg /change hibernate-timeout-ac 0
+     ```
+   - Start Docker at sign-in: in Docker Desktop, **Settings → General → Start Docker Desktop when you sign in**. Then check **Task Manager → Startup apps**: *Docker Desktop* must say **Enabled**. Windows can keep it disabled there even when Docker's own setting is on, and then Docker does not start.
+   - Closing the lid can still put it to sleep. To keep serving with the lid closed: **Control Panel → Power Options → Choose what closing the lid does → When plugged in: Do nothing**.
+   - Tailscale runs as a Windows service and remembers the Funnel setting, and the containers restart by themselves once Docker is up.
 
 Everyday commands, from the repository root. This defines `upm` for the current PowerShell window, so you don't retype the compose options:
 ```powershell
