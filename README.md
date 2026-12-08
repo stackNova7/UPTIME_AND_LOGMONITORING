@@ -12,7 +12,7 @@ A self-hosted uptime and log monitor. It checks your websites and ports on a sch
 - HTTPS certificate expiry for `https://` monitors: shown on the monitor, flagged in the list when it is close, and alerted 14 days ahead (`CERT_WARN_DAYS`) and again 3 days ahead.
 - Incidents with a flap guard: a monitor goes down after N consecutive failures (default 3) and recovers after M passes (default 2), so one blip never pages anyone.
 - Alerts through an outbox with retries: Slack, generic webhook, Resend email. Reminders every hour, at most 3 per incident.
-- Log ingestion with hashed API keys and a per-organization rate limit, prefix full-text search, filters by service, level and time, a live tail, and a timeline that shows log volume with incidents shaded behind it.
+- Log ingestion with hashed API keys and a per-organization rate limit, prefix full-text search, filters by service, level and time, a live tail, a timeline that shows log volume with incidents shaded behind it, and alerts when a service's error logs spike.
 - Dashboard with live updates, uptime, p50/p95/p99 latency, 24 hour / 7 day / 30 day charts (each with a table view), and a public status page that shows names and state only, never addresses.
 
 ## Architecture
@@ -81,6 +81,7 @@ How it works:
 - **Paging** uses a `(timestamp, seq)` cursor. `seq` is an ingest sequence number, so entries that share a timestamp (a batch sent without timestamps shares one) are never skipped or shown twice across pages. The timestamp in the cursor keeps Postgres's microseconds, so rows inside one millisecond are not split across a page boundary either.
 - **Live tail:** after each stored batch the API publishes a `logs` event on the organization's live stream (at most one a second). The logs page then asks `/api/logs/tail` for entries stored since the newest one it has, by `seq` rather than by timestamp, so an entry that arrives late with an old timestamp still appears in its place. Polling every 15 seconds is the fallback, and a Pause button stops the list from moving while you read.
 - **The timeline** counts logs and errors per bucket (15 minutes over 24 hours, 2 hours over 7 days) with the same filters as the search, and returns the incidents in the window. With TimescaleDB, counts without a text search come from `log_counts_15m`, a continuous aggregate per organization, service and level, refreshed every 5 minutes with real-time aggregation on top, so new entries count at once. An entry that arrives with a timestamp in an already refreshed bucket (sent late after an outage, say) appears in the list at once and in the chart at the next refresh. A text search, plain Postgres, or TimescaleDB under the Apache license (which has no continuous aggregates) counts the matching rows in one pass. Clicking a bucket, or moving to it with the arrow keys and pressing Enter, narrows the list to it.
+- **Error spikes:** every minute the worker counts each service's error and fatal entries in the last 5 minutes and compares that with the hour before. A spike needs at least `LOG_SPIKE_MIN_ERRORS` errors (default 10) and at least `LOG_SPIKE_FACTOR` times the usual rate (default 5), so a service that always logs a few errors raises no alarm, while a usually quiet service that starts throwing errors does. When one starts, every active channel gets an alert with the counts and the most frequent messages (numbers folded together, so `order 104523` and `order 104524` count as one); when the count has stayed under the threshold for 5 minutes, a "back to normal" alert follows. Errors coming back while it calms down do not alert again. Spikes are listed on the Logs page under the timeline, each with a button that filters the list to that service's errors over the spike. A partial index on error rows (migration 0011) keeps the minute's count to the last hour's errors: 0.7 ms on 1.5 million entries across 200 organizations, against 5 ms without it.
 - **Retention:** every hour a worker job removes entries older than `LOG_RETENTION_DAYS` (default 14). With TimescaleDB the table is a hypertable chunked by day, and whole chunks past the cutoff are dropped with `drop_chunks`, which is a metadata operation; only the chunk straddling the cutoff is deleted row by row, in time slices. On plain Postgres everything goes through the sliced delete.
 
 ## Load test
@@ -199,6 +200,7 @@ On plain Postgres the Timescale migrations leave `check_results` as a regular ta
 | `RESEND_API_KEY`, `RESEND_FROM` | worker | Email alerts |
 | `LOG_RETENTION_DAYS` | worker | How long logs are kept (default 14) |
 | `CERT_WARN_DAYS` | worker | First certificate expiry warning this many days ahead (default 14, 1 to 90); the last one comes 3 days ahead |
+| `LOG_SPIKE_MIN_ERRORS`, `LOG_SPIKE_FACTOR` | worker | An error spike needs at least this many errors in 5 minutes (default 10; 0 turns spike alerts off) and this many times the usual rate (default 5) |
 | `WORKER_ROLE`, `WORKER_CONCURRENCY`, `SCHEDULER_TICK_MS`, `QUEUE_NAME` | worker | Scaling and tuning |
 
 Numeric settings are checked at startup: a value that is not a whole number in range (`SCHEDULER_TICK_MS=1s`, say) stops the process with the variable's name instead of running with `NaN`. On any address other than localhost the API also refuses to start with the example `BETTER_AUTH_SECRET` or one shorter than 32 characters.
@@ -219,12 +221,12 @@ All `/api` routes except auth, the health check and the public status page need 
 | GET | `/api/overview` | Monitors with last 60 checks, 24h uptime, open incident |
 | GET | `/api/incidents?open=&monitorId=` | |
 | POST | `/api/incidents/:id/acknowledge` | |
-| GET, POST, DELETE | `/api/channels`, `/api/channels/:id` | Slack and webhook URLs must be https. Webhooks receive the alert as JSON: `kind` is `opened`, `reminder` or `resolved` with an `incident`, or `cert_expiring` with a `certificate` (`expiresAt`, `daysLeft`, `subject`, `issuer`) |
+| GET, POST, DELETE | `/api/channels`, `/api/channels/:id` | Slack and webhook URLs must be https. Webhooks receive the alert as JSON: `kind` is `opened`, `reminder` or `resolved` with an `incident`, `cert_expiring` with a `certificate` (`expiresAt`, `daysLeft`, `subject`, `issuer`), or `log_spike` / `log_spike_resolved` with a `service` and a `spike` (`errors`, `peakErrors`, `normalPerWindow`, `windowMinutes`, `samples`) |
 | GET, POST, DELETE | `/api/api-keys`, `/api/api-keys/:id` | Create returns the key once; delete revokes |
 | POST | `/api/logs` | Ingest. Authenticated by `Authorization: Bearer <API key>`, not by session |
 | GET | `/api/logs?q=&service=&level=&from=&to=&before=&limit=` | Search, newest first. `level` is a comma list; `before` is the `nextBefore` cursor of the previous page. The first page also returns `tailAfter` |
 | GET | `/api/logs/tail?after=&q=&service=&level=&from=&to=` | Entries stored after the `after` sequence number that match the filters, oldest first, with the next `after` |
-| GET | `/api/logs/services`, `/api/logs/timeline?window=24h\|7d` | Filter values; volume per bucket plus incidents |
+| GET | `/api/logs/services`, `/api/logs/timeline?window=24h\|7d` | Filter values; volume per bucket plus the window's incidents and error spikes |
 | GET | `/api/stream` | Server-Sent Events: `check` events with live results, `logs` events when new logs are stored |
 | GET | `/api/public/status/:slug` | No auth; names and state only |
 | GET | `/health` | Liveness of the API process |

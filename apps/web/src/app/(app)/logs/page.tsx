@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { LogTimeline } from "@/components/log-timeline";
+import { LogSpikes } from "@/components/log-spikes";
 import { EmptyState, ErrorPanel, RowSkeleton } from "@/components/states";
 import { formatClock, formatDateTime, formatTime } from "@/lib/format";
 import { useApi } from "@/lib/use-api";
@@ -160,6 +161,20 @@ export default function LogsPage() {
         )}
       </section>
 
+      {(timeline.data?.spikes?.length ?? 0) > 0 && (
+        <LogSpikes
+          spikes={timeline.data!.spikes}
+          onShow={(s) => {
+            // The errors that set it off were in the window before it was detected.
+            const from = new Date(new Date(s.startedAt).getTime() - s.windowMinutes * 60_000).toISOString();
+            setService(s.service);
+            setLevel("error,fatal");
+            setRange({ from, to: s.resolvedAt ?? new Date().toISOString() });
+            document.getElementById("entries-title")?.scrollIntoView({ block: "start" });
+          }}
+        />
+      )}
+
       {range && (
         <p className="mt-3 flex flex-wrap items-center gap-2 text-sm text-[var(--ink-2)]">
           Showing {formatDateTime(range.from)} to {formatClock(range.to)}
@@ -168,7 +183,7 @@ export default function LogsPage() {
       )}
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-base">Entries</h2>
+        <h2 id="entries-title" className="scroll-mt-16 text-base md:scroll-mt-4">Entries</h2>
         {range ? (
           <span className="text-sm text-[var(--ink-2)]">Live updates are off while a time range is picked</span>
         ) : (

@@ -128,11 +128,28 @@ export interface TimelineIncident {
   resolvedAt: string | null;
 }
 
+/** A burst of errors in one service's logs, found by the worker every minute. */
+export interface TimelineSpike {
+  id: string;
+  service: string;
+  startedAt: string;
+  resolvedAt: string | null;
+  /** Errors are counted per window of this many minutes. */
+  windowMinutes: number;
+  /** Errors in the window when it was detected, and the most while it lasted. */
+  errors: number;
+  peakErrors: number;
+  /** Errors per window in the hour before it began. */
+  normalPerWindow: number;
+  samples: { message: string; count: number }[];
+}
+
 export interface Timeline {
   window: "24h" | "7d";
   bucketSeconds: number;
   buckets: TimelineBucket[];
   incidents: TimelineIncident[];
+  spikes: TimelineSpike[];
 }
 
 export interface ApiKey {

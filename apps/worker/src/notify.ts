@@ -5,6 +5,7 @@ import {
   notificationChannels,
   notificationOutbox,
   type Db,
+  type LogSpikeNotification,
   type NotificationPayload,
 } from "@upm/db";
 
@@ -22,7 +23,35 @@ function duration(ms: number): string {
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+/** "about 3 normally", or "almost none normally" when the usual rate rounds to zero. */
+function normally(perWindow: number): string {
+  return perWindow < 0.5 ? "almost none normally" : `about ${Math.round(perWindow)} normally`;
+}
+
+function formatSpike(p: LogSpikeNotification): { subject: string; text: string } {
+  const { service, spike } = p;
+  const window = `${spike.windowMinutes} min`;
+  if (p.kind === "log_spike_resolved") {
+    const lasted = duration(new Date(spike.resolvedAt ?? Date.now()).getTime() - new Date(spike.startedAt).getTime());
+    return {
+      subject: `[ERRORS CALM] ${service} is back to its normal error rate`,
+      text: `${service} is back to its normal error rate.\nThe spike lasted ${lasted}, peaking at ${spike.peakErrors} errors in ${window} (${normally(spike.normalPerWindow)}).\nStarted: ${spike.startedAt}`,
+    };
+  }
+  const samples = spike.samples.length
+    ? `\nMost frequent:\n${spike.samples.map((s) => `  ${s.count}× ${s.message}`).join("\n")}`
+    : "";
+  return {
+    subject: `[ERRORS] ${service}: ${spike.errors} errors in ${window} (${normally(spike.normalPerWindow)})`,
+    text: `${service} is logging far more errors than usual: ${spike.errors} in the last ${window}, ${normally(spike.normalPerWindow)}.${samples}\nStarted: ${spike.startedAt}`,
+  };
+}
+
+// A type guard, because comparing `kind` twice does not narrow away a type with two kinds.
+const isSpike = (p: NotificationPayload): p is LogSpikeNotification => p.kind === "log_spike" || p.kind === "log_spike_resolved";
+
 export function formatMessage(p: NotificationPayload): { subject: string; text: string } {
+  if (isSpike(p)) return formatSpike(p);
   const { monitor } = p;
   if (p.kind === "cert_expiring") {
     const { expiresAt, daysLeft, issuer } = p.certificate;

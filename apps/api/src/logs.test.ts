@@ -299,6 +299,37 @@ d("logs (real Postgres)", () => {
     expect(new Set(seen).size).toBe(30);
   });
 
+  it("lists the window's error spikes with the timeline, for the caller's organization and filtered service", async () => {
+    const a = await signUp("spikes-a");
+    const b = await signUp("spikes-b");
+    const spike = (orgId: string, service: string, startedAgo: string, resolvedAgo: string | null) => db.execute(sql`
+      INSERT INTO log_spikes (organization_id, service, started_at, resolved_at, baseline_per_window, threshold, errors_at_start, peak_errors, samples)
+      VALUES (${orgId}, ${service}, now() - ${startedAgo}::interval, ${resolvedAgo ? sql`now() - ${resolvedAgo}::interval` : sql`NULL`},
+              1.5, 10, 35, 60, '[{"message": "payment failed #", "count": 30}]'::jsonb)`);
+    await spike(a.orgId, "checkout", "2 hours", "90 minutes");
+    await spike(a.orgId, "api", "10 minutes", null); // still going
+    await spike(a.orgId, "worker", "3 days", "3 days"); // before the 24 hour window
+    await spike(b.orgId, "checkout", "1 hour", null); // someone else's
+
+    const timeline = async (cookie: string, qs = "") =>
+      (await app.inject({ method: "GET", url: `/api/logs/timeline?window=24h${qs}`, headers: { cookie } })).json();
+    const day = await timeline(a.cookie);
+    expect(day.spikes.map((s: { service: string }) => s.service)).toEqual(["api", "checkout"]); // newest first
+    expect(day.spikes[1]).toMatchObject({
+      service: "checkout",
+      windowMinutes: 5,
+      errors: 35,
+      peakErrors: 60,
+      normalPerWindow: 1.5,
+      samples: [{ message: "payment failed #", count: 30 }],
+    });
+    expect(day.spikes[0].resolvedAt).toBeNull();
+    expect((await timeline(a.cookie, "&service=checkout")).spikes).toHaveLength(1);
+    expect((await timeline(a.cookie, "")).spikes.some((s: { service: string }) => s.service === "worker")).toBe(false);
+    expect((await app.inject({ method: "GET", url: "/api/logs/timeline?window=7d", headers: { cookie: a.cookie } })).json().spikes).toHaveLength(3);
+    expect((await timeline(b.cookie)).spikes).toHaveLength(1);
+  });
+
   it("counts the timeline the same as the raw rows, with service and level filters", async () => {
     const { cookie, orgId } = await signUp("timeline-filters");
     await db.execute(sql`

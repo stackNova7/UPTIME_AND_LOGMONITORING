@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { and, apiKeys, desc, eq, isNull, logEntries, sql, type Db, type SQL } from "@upm/db";
+import { and, apiKeys, desc, eq, isNull, LOG_SPIKE_WINDOW_MINUTES, logEntries, sql, type Db, type LogSpikeSample, type SQL } from "@upm/db";
 import type { IngestLimiter } from "./ingest-limit.js";
 import { WINDOWS as CHART_WINDOWS, hasRelation } from "./read.js";
 
@@ -442,6 +442,23 @@ export function registerLogReadRoutes(scope: FastifyInstance, db: Db, opts: LogR
         FROM incidents i JOIN monitors m ON m.id = i.monitor_id
         WHERE m.organization_id = ${req.orgId} AND i.started_at <= now() AND (i.resolved_at IS NULL OR i.resolved_at >= ${since})
         ORDER BY i.started_at`);
+      // Error spikes in the window (apps/worker/src/spikes.ts), newest first; for one service when
+      // the list is filtered to it.
+      const spikes = await db.execute<{
+        id: string;
+        service: string;
+        started_at: Date;
+        resolved_at: Date | null;
+        errors_at_start: number;
+        peak_errors: number;
+        baseline_per_window: number;
+        samples: LogSpikeSample[];
+      }>(sql`
+        SELECT id, service, started_at, resolved_at, errors_at_start, peak_errors, baseline_per_window, samples
+        FROM log_spikes
+        WHERE organization_id = ${req.orgId} AND started_at <= now() AND (resolved_at IS NULL OR resolved_at >= ${since})
+          ${f.service ? sql`AND service = ${f.service}` : sql``}
+        ORDER BY started_at DESC LIMIT 50`);
       return {
         window: f.window,
         bucketSeconds,
@@ -452,6 +469,17 @@ export function registerLogReadRoutes(scope: FastifyInstance, db: Db, opts: LogR
           monitorName: r.name,
           startedAt: new Date(r.started_at).toISOString(),
           resolvedAt: r.resolved_at ? new Date(r.resolved_at).toISOString() : null,
+        })),
+        spikes: spikes.rows.map((r) => ({
+          id: r.id,
+          service: r.service,
+          startedAt: new Date(r.started_at).toISOString(),
+          resolvedAt: r.resolved_at ? new Date(r.resolved_at).toISOString() : null,
+          windowMinutes: LOG_SPIKE_WINDOW_MINUTES,
+          errors: Number(r.errors_at_start),
+          peakErrors: Number(r.peak_errors),
+          normalPerWindow: Number(r.baseline_per_window),
+          samples: r.samples,
         })),
       };
     },
