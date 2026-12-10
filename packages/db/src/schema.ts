@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
+  doublePrecision,
   index,
   integer,
   jsonb,
@@ -197,13 +198,40 @@ export interface CertificateNotification {
   certificate: { expiresAt: string; daysLeft: number; subject: string | null; issuer: string | null };
 }
 
-export type NotificationPayload = IncidentNotification | CertificateNotification;
+/** A service's error logs jumped well above their normal rate, or settled back down. */
+export interface LogSpikeNotification {
+  kind: "log_spike" | "log_spike_resolved";
+  service: string;
+  spike: {
+    id: string;
+    startedAt: string;
+    resolvedAt: string | null;
+    /** Length of the counting window, in minutes (errors are per window). */
+    windowMinutes: number;
+    /** Errors in the window when it was detected, and the most seen while it lasted. */
+    errors: number;
+    peakErrors: number;
+    /** Errors per window in the hour before it began. */
+    normalPerWindow: number;
+    /** The most frequent error messages when it began. */
+    samples: LogSpikeSample[];
+  };
+}
+
+export interface LogSpikeSample {
+  message: string;
+  count: number;
+}
+
+export type NotificationPayload = IncidentNotification | CertificateNotification | LogSpikeNotification;
 
 export const notificationOutbox = pgTable("notification_outbox", {
   id: uuid("id").primaryKey().defaultRandom(),
-  // Set for incident alerts; certificate alerts point at the monitor instead (migration 0010).
+  // Each alert points at what it is about: an incident, a monitor (certificate alerts, migration
+  // 0010) or an error spike (migration 0011).
   incidentId: uuid("incident_id").references(() => incidents.id, { onDelete: "cascade" }),
   monitorId: uuid("monitor_id").references(() => monitors.id, { onDelete: "cascade" }),
+  logSpikeId: uuid("log_spike_id").references(() => logSpikes.id, { onDelete: "cascade" }),
   channelId: uuid("channel_id")
     .notNull()
     .references(() => notificationChannels.id, { onDelete: "cascade" }),
@@ -249,3 +277,27 @@ export const logEntries = pgTable("log_entries", {
   /** Ingest order from a sequence default (migration 0008); never set it on insert. */
   seq: bigint("seq", { mode: "bigint" }).notNull().default(sql`nextval('log_entries_seq_seq')`),
 });
+
+/** Errors are counted in windows of this many minutes, by the detector and in what the API reports. */
+export const LOG_SPIKE_WINDOW_MINUTES = 5;
+
+/** Error spikes in a service's logs (migration 0011); see apps/worker/src/spikes.ts. */
+export const logSpikes = pgTable(
+  "log_spikes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    service: text("service").notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    baselinePerWindow: doublePrecision("baseline_per_window").notNull(),
+    threshold: integer("threshold").notNull(),
+    errorsAtStart: integer("errors_at_start").notNull(),
+    peakErrors: integer("peak_errors").notNull(),
+    calmSince: timestamp("calm_since", { withTimezone: true }),
+    samples: jsonb("samples").$type<LogSpikeSample[]>().notNull().default([]),
+  },
+  (t) => [index("log_spikes_org_started_idx").on(t.organizationId, t.startedAt.desc())],
+);

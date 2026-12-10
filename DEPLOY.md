@@ -40,12 +40,16 @@ Only the web app is published, and only on `127.0.0.1:8080`, so nothing on your 
    ```
    If PowerShell says `tailscale` is not recognized, the window was opened before Tailscale was installed: open a new one, or call it by its full path, `& "C:\Program Files\Tailscale\tailscale.exe" funnel --bg 8080`.
 5. **Sign up.** Open your `https://….ts.net` address and create your account. It is the only one: later sign-ups are refused (`ALLOW_SIGNUP=false` in `.env.home`).
-6. **Keep it running.** Both outages this deployment has had came from these settings: once the laptop went to sleep, once Docker did not come back after a restart.
+6. **Keep it running.** Every outage this deployment has had came from these settings: once the laptop went to sleep, twice Docker did not come back after a restart.
    - Never sleep or hibernate while plugged in (battery behaviour is unchanged):
      ```powershell
      powercfg /change standby-timeout-ac 0; powercfg /change hibernate-timeout-ac 0
      ```
    - Start Docker at sign-in: in Docker Desktop, **Settings → General → Start Docker Desktop when you sign in**. Then check **Task Manager → Startup apps**: *Docker Desktop* must say **Enabled**. Windows can keep it disabled there even when Docker's own setting is on, and then Docker does not start.
+   - Check that Windows can run that startup entry. Docker's per-user install can save it without quotes (`C:\Users\…\DockerDesktop\Docker Desktop.exe`). Windows then reads the path only up to the space, finds nothing, and skips Docker at every sign-in without an error, even with *Enabled* above. This prints the entry, and adds the quotes if they are missing:
+     ```powershell
+     $k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'; $v = (Get-ItemProperty $k).'Docker Desktop'; if ($v -and $v -notlike '"*') { Set-ItemProperty $k 'Docker Desktop' ('"' + $v + '"') }; (Get-ItemProperty $k).'Docker Desktop'
+     ```
    - Closing the lid can still put it to sleep. To keep serving with the lid closed: **Control Panel → Power Options → Choose what closing the lid does → When plugged in: Do nothing**.
    - Tailscale runs as a Windows service and remembers the Funnel setting, and the containers restart by themselves once Docker is up.
 

@@ -5,6 +5,7 @@ import { createSender, dispatchPending } from "./notify.js";
 import { processCheck } from "./processor.js";
 import { purgeOldLogs } from "./retention.js";
 import { schedulerTick } from "./scheduler.js";
+import { detectLogSpikes } from "./spikes.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 const redisUrl = process.env.REDIS_URL;
@@ -22,6 +23,10 @@ const lockDuration = intFromEnv("LOCK_DURATION_MS", 30_000, 100, 600_000);
 const stalledInterval = intFromEnv("STALLED_INTERVAL_MS", 30_000, 100, 600_000);
 const logDays = intFromEnv("LOG_RETENTION_DAYS", 14, 1, 3650);
 const certWarnDays = intFromEnv("CERT_WARN_DAYS", 14, 1, 90);
+// Error spikes in logs: at least this many errors in 5 minutes (0 turns spike alerts off), and
+// at least this many times the normal rate.
+const spikeMinErrors = intFromEnv("LOG_SPIKE_MIN_ERRORS", 10, 0, 1_000_000);
+const spikeFactor = intFromEnv("LOG_SPIKE_FACTOR", 5, 2, 100);
 
 const { db, pool } = createDb(databaseUrl);
 await runMigrations(pool);
@@ -43,6 +48,7 @@ const deadQueue = new Queue(DEAD_QUEUE, { connection });
 let timer: NodeJS.Timeout | undefined;
 let retentionTimer: NodeJS.Timeout | undefined;
 let dispatchTimer: NodeJS.Timeout | undefined;
+let spikeTimer: NodeJS.Timeout | undefined;
 let worker: Worker | undefined;
 
 if (role === "all" || role === "scheduler") {
@@ -90,6 +96,22 @@ if (role === "all" || role === "scheduler") {
       dispatching = false;
     }
   }, 2000);
+
+  if (spikeMinErrors > 0) {
+    let detecting = false;
+    spikeTimer = setInterval(async () => {
+      if (detecting) return;
+      detecting = true;
+      try {
+        const s = await detectLogSpikes(db, { minErrors: spikeMinErrors, factor: spikeFactor });
+        if (s.opened || s.resolved) console.log(`log spikes: ${JSON.stringify(s)}`);
+      } catch (err) {
+        console.error("log spike detection failed", err);
+      } finally {
+        detecting = false;
+      }
+    }, 60_000);
+  }
 }
 
 if (role === "all" || role === "worker") {
@@ -123,6 +145,7 @@ async function shutdown() {
   if (timer) clearInterval(timer);
   if (retentionTimer) clearInterval(retentionTimer);
   if (dispatchTimer) clearInterval(dispatchTimer);
+  if (spikeTimer) clearInterval(spikeTimer);
   await worker?.close();
   await queue.close();
   await deadQueue.close();

@@ -8,6 +8,9 @@ services:
       POSTGRES_DB: upm
     ports: ["5432:5432"]
     volumes: ["pgdata:/home/postgres/pgdata/data"]
+    # Like the app containers below: without it the database stays down after Docker restarts,
+    # and the API and worker crash-loop against it.
+    restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U upm -d upm"]
       interval: 5s
@@ -18,6 +21,7 @@ services:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes"]
     volumes: ["redisdata:/data"]
+    restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
